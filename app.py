@@ -1,0 +1,802 @@
+# -*- coding: utf-8 -*-
+"""中国象棋 · AI 陪练 —— Tkinter 图形界面。
+
+运行：python app.py
+"""
+
+import os
+import sys
+import math
+import random
+import threading
+import queue
+import tkinter as tk
+from tkinter import ttk, font as tkfont
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+import rules
+import engine
+import llm as llm_mod
+from game import Game
+from coach import Coach, Reply
+from rules import RED, BLACK, DISPLAY, other, side_name, move_to_notation
+
+CONFIG_PATH = os.path.join(BASE_DIR, 'config.json')
+
+# ---------------- 配色与尺寸 ----------------
+C_BG_DARK = '#241E18'
+C_FRAME = '#33291F'
+C_BOARD = '#EACB93'
+C_BOARD_BORDER = '#7A5630'
+C_LINE = '#6E4B28'
+C_PIECE_FACE = '#FAF1DC'
+C_RED = '#B02A1E'
+C_BLACK = '#20242B'
+C_SELECT = '#E67E22'
+C_TARGET = '#2E7D32'
+C_CAPTURE = '#C0392B'
+C_HINT = '#1565C0'
+C_PROPOSAL = '#D35400'
+C_PANEL = '#FBF6EC'
+C_TEXT = '#2B2620'
+
+MARGIN_X = 46
+MARGIN_Y = 38
+CELL = 58
+R_PIECE = 25
+
+MODE_OPTIONS = ['我执红 vs 电脑', '我执黑 vs 电脑', '双人对弈']
+MODE_KEYS = {
+    '我执红 vs 电脑': ('red_ai', {RED}),
+    '我执黑 vs 电脑': ('black_ai', {BLACK}),
+    '双人对弈': ('pvp', {RED, BLACK}),
+}
+LEVEL_OPTIONS = ['入门', '普通', '较强']
+LEVEL_PARAMS = {'入门': (2, 0.3), '普通': (4, 1.2), '较强': (6, 2.6)}
+
+
+def pick_font(root, candidates, default='Arial'):
+    try:
+        fams = set(tkfont.families(root))
+    except Exception:
+        fams = set()
+    for name in candidates:
+        if name in fams:
+            return name
+    return default
+
+
+class XiangqiApp:
+    def __init__(self, root):
+        self.root = root
+        root.title('中国象棋 · AI 陪练')
+        root.configure(bg=C_BG_DARK)
+        root.geometry('1100x710')
+        root.minsize(1020, 660)
+
+        self.ui_font = pick_font(root, ['微软雅黑', 'Microsoft YaHei', '黑体', 'SimHei'])
+        self.piece_font = pick_font(root, ['楷体', 'KaiTi', '华文楷体', 'STKaiti', '微软雅黑'])
+
+        # 线程/状态与默认值（界面搭建前就需要）
+        self.q = queue.Queue()
+        self.version = 0
+        self.coach_busy = False
+        self.ai_thinking = False
+        self.selected = None
+        self.legal_targets = {}        # (r,c) -> move
+        self.hint = None               # (move, kind)
+        self.level = LEVEL_OPTIONS[1]
+        self.mode_key, hs = MODE_KEYS[MODE_OPTIONS[0]]
+        self.human_sides = set(hs)
+
+        self._setup_style()
+        self._build_ui()
+
+        # 配置与教练
+        self.cfg = llm_mod.load_config(CONFIG_PATH)
+        self.llm_client = llm_mod.LLMClient(self.cfg) if llm_mod.config_enabled(self.cfg) else None
+        self.coach = Coach(self.llm_client)
+        self.coach.status_cb = lambda msg: self.q.put(('status', msg))
+        self.coach.human_sides = set(hs)
+
+        self._new_game(silent=True)
+        self._welcome()
+        self.root.after(60, self._poll_queue)
+        self.root.protocol('WM_DELETE_WINDOW', self._on_close)
+
+    # ==================================================================
+    # 界面搭建
+    # ==================================================================
+    def _setup_style(self):
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use('clam')
+        except Exception:
+            pass
+        style.configure('TButton', font=(self.ui_font, 9), padding=(6, 4))
+        style.map('TButton', foreground=[('disabled', '#AAA196')])
+        style.configure('TCombobox', font=(self.ui_font, 9), padding=(4, 2))
+        style.configure('Vertical.TScrollbar', arrowsize=12)
+
+    def _build_ui(self):
+        main = tk.Frame(self.root, bg=C_BG_DARK)
+        main.pack(fill='both', expand=True, padx=10, pady=10)
+        main.columnconfigure(0, weight=0)
+        main.columnconfigure(1, weight=1)
+        main.rowconfigure(0, weight=1)
+
+        # ---------------- 左侧棋盘 ----------------
+        left = tk.Frame(main, bg=C_FRAME, highlightbackground='#5A4632', highlightthickness=1)
+        left.grid(row=0, column=0, sticky='nsw', padx=(0, 10))
+        cw = MARGIN_X * 2 + 8 * CELL
+        ch = MARGIN_Y * 2 + 9 * CELL
+        self.canvas = tk.Canvas(left, width=cw, height=ch, bg=C_BOARD,
+                                highlightthickness=0, cursor='arrow')
+        self.canvas.pack(padx=10, pady=10)
+        self.canvas.bind('<Button-1>', self._on_click)
+        self.canvas.bind('<Motion>', self._on_motion)
+
+        # ---------------- 右侧面板 ----------------
+        right = tk.Frame(main, bg=C_PANEL, highlightbackground='#5A4632', highlightthickness=1)
+        right.grid(row=0, column=1, sticky='nsew')
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(2, weight=1)
+
+        # 状态栏
+        head = tk.Frame(right, bg='#3E3125')
+        head.grid(row=0, column=0, sticky='ew')
+        self.turn_label = tk.Label(head, text='', font=(self.ui_font, 12, 'bold'),
+                                   bg='#3E3125', fg='#F7E7C6', anchor='w', padx=12, pady=8)
+        self.turn_label.pack(side='left', fill='x', expand=True)
+        self.engine_label = tk.Label(head, text='', font=(self.ui_font, 8),
+                                     bg='#3E3125', fg='#C9B79A', padx=10)
+        self.engine_label.pack(side='right')
+
+        # 控制栏
+        ctrl = tk.Frame(right, bg=C_PANEL)
+        ctrl.grid(row=1, column=0, sticky='ew', padx=10, pady=(8, 2))
+        tk.Label(ctrl, text='模式', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
+        self.mode_var = tk.StringVar(value=MODE_OPTIONS[0])
+        self.mode_box = ttk.Combobox(ctrl, textvariable=self.mode_var, values=MODE_OPTIONS,
+                                     state='readonly', width=14, font=(self.ui_font, 9))
+        self.mode_box.pack(side='left', padx=(4, 8))
+        self.mode_box.bind('<<ComboboxSelected>>', self._on_mode_change)
+        tk.Label(ctrl, text='难度', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
+        self.level_var = tk.StringVar(value=self.level)
+        self.level_box = ttk.Combobox(ctrl, textvariable=self.level_var, values=LEVEL_OPTIONS,
+                                      state='readonly', width=4, font=(self.ui_font, 9))
+        self.level_box.pack(side='left', padx=(4, 8))
+        self.level_box.bind('<<ComboboxSelected>>', self._on_level_change)
+        ttk.Button(ctrl, text='新局', command=self._on_new_click, width=5).pack(side='left', padx=2)
+        ttk.Button(ctrl, text='悔棋', command=lambda: self._do_undo(True), width=5).pack(side='left', padx=2)
+        ttk.Button(ctrl, text='AI设置', command=self._open_settings, width=7).pack(side='right')
+
+        # 聊天区
+        chat_wrap = tk.Frame(right, bg=C_PANEL)
+        chat_wrap.grid(row=2, column=0, sticky='nsew', padx=10, pady=(6, 2))
+        chat_wrap.rowconfigure(0, weight=1)
+        chat_wrap.columnconfigure(0, weight=1)
+        self.chat_text = tk.Text(chat_wrap, wrap='word', font=(self.ui_font, 10), bg='#FFFDF8',
+                                 fg=C_TEXT, relief='flat', padx=10, pady=8, spacing1=1, spacing3=3,
+                                 highlightthickness=1, highlightbackground='#D8CBB4',
+                                 state='disabled', cursor='arrow')
+        self.chat_text.grid(row=0, column=0, sticky='nsew')
+        sb = ttk.Scrollbar(chat_wrap, orient='vertical', command=self.chat_text.yview)
+        sb.grid(row=0, column=1, sticky='ns')
+        self.chat_text.configure(yscrollcommand=sb.set)
+        self.chat_text.tag_configure('you', foreground='#1565C0', font=(self.ui_font, 10, 'bold'))
+        self.chat_text.tag_configure('coach', foreground='#2B2620', font=(self.ui_font, 10))
+        self.chat_text.tag_configure('sys', foreground='#8A7B66', font=(self.ui_font, 9))
+        self.chat_text.tag_configure('warn', foreground='#B02A1E', font=(self.ui_font, 10, 'bold'))
+
+        # 快捷按钮
+        quick = tk.Frame(right, bg=C_PANEL)
+        quick.grid(row=3, column=0, sticky='ew', padx=10, pady=(4, 2))
+        quick_buttons = [
+            ('提示一步', lambda: self._send_text('提示')),
+            ('分析局面', lambda: self._send_text('分析局面')),
+            ('对方威胁', lambda: self._send_text('对方有什么威胁')),
+            ('复制局面', self._copy_position),
+        ]
+        for text, cmd in quick_buttons:
+            ttk.Button(quick, text=text, command=cmd, width=9).pack(side='left', padx=2)
+
+        # 输入区
+        inp = tk.Frame(right, bg=C_PANEL)
+        inp.grid(row=4, column=0, sticky='ew', padx=10, pady=(4, 10))
+        inp.columnconfigure(0, weight=1)
+        self.entry = tk.Entry(inp, font=(self.ui_font, 11), relief='flat', bg='#FFFFFF',
+                              highlightthickness=1, highlightbackground='#C9BBA3',
+                              highlightcolor='#8A6D4B')
+        self.entry.grid(row=0, column=0, sticky='ew', ipady=6, padx=(0, 6))
+        self.entry.bind('<Return>', lambda e: self._on_send())
+        self.send_btn = ttk.Button(inp, text='发送', command=self._on_send, width=6)
+        self.send_btn.grid(row=0, column=1)
+        tip = tk.Label(inp, text='可以这样说：炮二平五好不好 · 该我走什么 · 走 · 听你的 · 悔棋',
+                       font=(self.ui_font, 8), bg=C_PANEL, fg='#94846E', anchor='w')
+        tip.grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
+
+    # ==================================================================
+    # 聊天与状态
+    # ==================================================================
+    def chat(self, who, text, raw=False):
+        if not text:
+            return
+        prefix = '' if raw else {'you': '你：', 'coach': '教练：', 'sys': '', 'warn': '⚠ '}.get(who, '')
+        self.chat_text.configure(state='normal')
+        self.chat_text.insert('end', prefix + text + '\n\n', who)
+        self.chat_text.configure(state='disabled')
+        self.chat_text.see('end')
+
+    def _welcome(self):
+        self.chat('coach',
+                  '你好！我是你的中国象棋陪练。\n'
+                  '• 默认你执红、对手是电脑，直接点棋子走棋就行；\n'
+                  '• 走之前可以先问我：“炮二平五行不行？”我会告诉你这步好不好、更好的走法是什么；\n'
+                  '• 不知道走什么就问我：“该我走什么”；\n'
+                  '• 回复“走”按刚才说好的那步落子，“听你的”让我替你选，“换一个”换方案，“悔棋”“重来”随时可用；\n'
+                  '• 也可以问“现在局势怎么样”“对方有什么威胁”，或者直接点左边的棋子和右边按钮。')
+
+    def _set_input_enabled(self, enabled):
+        state = 'normal' if enabled else 'disabled'
+        self.entry.configure(state=state)
+        self.send_btn.configure(state=state)
+        if enabled:
+            self.entry.focus_set()
+
+    def _update_status(self, extra=None):
+        game = self.game
+        res = game.result()
+        if res:
+            self.turn_label.configure(text=f'● 对局结束：{res["text"]}', fg='#F7E7C6')
+        elif self.ai_thinking:
+            self.turn_label.configure(text=f'● {side_name(game.turn)}（电脑）思考中…', fg='#FFD54F')
+        else:
+            side = game.turn
+            if self.mode_key == 'pvp':
+                who = '（红方）' if side == RED else '（黑方）'
+            else:
+                who = '（轮到你）'
+            color = '#FF8A80' if side == RED else '#B0BEC5'
+            text = f'● {side_name(side)}走棋{who}'
+            if extra:
+                text += f'  ·  {extra}'
+            elif self.coach_busy:
+                text += '  ·  思考中…'
+            self.turn_label.configure(text=text, fg=color)
+        self.engine_label.configure(text=f'AI问答：{"已开启" if self.llm_client else "本地教练"}')
+
+    # ==================================================================
+    # 棋盘绘制
+    # ==================================================================
+    def _pt(self, r, c):
+        return MARGIN_X + c * CELL, MARGIN_Y + r * CELL
+
+    def _pixel_to_square(self, x, y):
+        c = round((x - MARGIN_X) / CELL)
+        r = round((y - MARGIN_Y) / CELL)
+        if 0 <= r < 10 and 0 <= c < 9:
+            cx, cy = self._pt(r, c)
+            if (x - cx) ** 2 + (y - cy) ** 2 <= (CELL * 0.55) ** 2:
+                return (r, c)
+        return None
+
+    def _draw_board(self, cv):
+        x0, y0 = MARGIN_X, MARGIN_Y
+        x1, y1 = x0 + 8 * CELL, y0 + 9 * CELL
+        cv.create_rectangle(x0 - 24, y0 - 24, x1 + 24, y1 + 24, outline=C_BOARD_BORDER, width=3)
+        cv.create_rectangle(x0 - 16, y0 - 16, x1 + 16, y1 + 16, outline=C_BOARD_BORDER, width=1)
+        for r in range(10):
+            cv.create_line(x0, y0 + r * CELL, x1, y0 + r * CELL, fill=C_LINE,
+                           width=2 if r in (0, 9) else 1)
+        for c in range(9):
+            if c in (0, 8):
+                cv.create_line(x0 + c * CELL, y0, x0 + c * CELL, y1, fill=C_LINE, width=2)
+            else:
+                cv.create_line(x0 + c * CELL, y0, x0 + c * CELL, y0 + 4 * CELL, fill=C_LINE, width=1)
+                cv.create_line(x0 + c * CELL, y0 + 5 * CELL, x0 + c * CELL, y1, fill=C_LINE, width=1)
+        for (ra, ca, rb, cb) in ((0, 3, 2, 5), (0, 5, 2, 3), (7, 3, 9, 5), (7, 5, 9, 3)):
+            cv.create_line(x0 + ca * CELL, y0 + ra * CELL, x0 + cb * CELL, y0 + rb * CELL,
+                           fill=C_LINE, width=1)
+        cv.create_text(x0 + 2 * CELL, y0 + 4.5 * CELL, text='楚  河', fill='#8C5A2B',
+                       font=(self.piece_font, 23, 'bold'))
+        cv.create_text(x0 + 6 * CELL, y0 + 4.5 * CELL, text='汉  界', fill='#8C5A2B',
+                       font=(self.piece_font, 23, 'bold'))
+        # 兵、炮位小标记
+        marks = [(2, 1), (2, 7), (7, 1), (7, 7), (3, 0), (3, 2), (3, 4), (3, 6), (3, 8),
+                 (6, 0), (6, 2), (6, 4), (6, 6), (6, 8)]
+        d, ln = 6, 7
+        for (r, c) in marks:
+            x, y = x0 + c * CELL, y0 + r * CELL
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    if (c == 0 and sx < 0) or (c == 8 and sx > 0):
+                        continue
+                    cv.create_line(x + sx * d, y + sy * d, x + sx * (d + ln), y + sy * d,
+                                   fill=C_LINE, width=1)
+                    cv.create_line(x + sx * d, y + sy * d, x + sx * d, y + sy * (d + ln),
+                                   fill=C_LINE, width=1)
+
+    def _redraw(self):
+        cv = self.canvas
+        cv.delete('all')
+        self._draw_board(cv)
+        game = self.game
+
+        # 上一步起止位置
+        if game.last_move:
+            fr, fc, tr, tc = game.last_move
+            for (r, c) in ((fr, fc), (tr, tc)):
+                x, y = self._pt(r, c)
+                cv.create_rectangle(x - R_PIECE - 4, y - R_PIECE - 4, x + R_PIECE + 4, y + R_PIECE + 4,
+                                    outline='#A1662F', width=2, dash=(4, 3))
+
+        # 选中棋子和可走点
+        if self.selected:
+            x, y = self._pt(*self.selected)
+            cv.create_oval(x - R_PIECE - 4, y - R_PIECE - 4, x + R_PIECE + 4, y + R_PIECE + 4,
+                           outline=C_SELECT, width=4)
+            for (tr, tc) in self.legal_targets:
+                x, y = self._pt(tr, tc)
+                if game.board[tr * 9 + tc] == '.':
+                    cv.create_oval(x - 7, y - 7, x + 7, y + 7, fill=C_TARGET, outline='')
+                else:
+                    cv.create_oval(x - R_PIECE - 3, y - R_PIECE - 3, x + R_PIECE + 3, y + R_PIECE + 3,
+                                   outline=C_CAPTURE, width=4)
+
+        # 棋子
+        for idx, p in enumerate(game.board):
+            if p == '.':
+                continue
+            r, c = divmod(idx, 9)
+            x, y = self._pt(r, c)
+            color = C_RED if p.isupper() else C_BLACK
+            cv.create_oval(x - R_PIECE + 2, y - R_PIECE + 3, x + R_PIECE + 2, y + R_PIECE + 3,
+                           fill='#B8935A', outline='')
+            cv.create_oval(x - R_PIECE, y - R_PIECE, x + R_PIECE, y + R_PIECE,
+                           fill=C_PIECE_FACE, outline='#7A5A36', width=2)
+            cv.create_oval(x - R_PIECE + 4, y - R_PIECE + 4, x + R_PIECE - 4, y + R_PIECE - 4,
+                           outline=color, width=1)
+            cv.create_text(x, y, text=DISPLAY[p], fill=color,
+                           font=(self.piece_font, 21, 'bold'))
+
+        # 被将军的将/帅
+        over = game.result()
+        if not over and game.in_check(game.turn):
+            kchar = 'K' if game.turn == RED else 'k'
+            if kchar in game.board:
+                idx = game.board.index(kchar)
+                r, c = divmod(idx, 9)
+                x, y = self._pt(r, c)
+                cv.create_oval(x - R_PIECE - 5, y - R_PIECE - 5, x + R_PIECE + 5, y + R_PIECE + 5,
+                               outline='#E53935', width=4, dash=(5, 3))
+
+        # 建议 / 提议 箭头
+        if self.hint and not over:
+            mv, kind = self.hint
+            if mv in game.legal_moves():
+                fr, fc, tr, tc = mv
+                x1, y1 = self._pt(fr, fc)
+                x2, y2 = self._pt(tr, tc)
+                col = C_HINT if kind == 'hint' else C_PROPOSAL
+                dx, dy = x2 - x1, y2 - y1
+                dist = math.hypot(dx, dy) or 1.0
+                ux, uy = dx / dist, dy / dist
+                sx, sy = x1 + ux * (R_PIECE - 3), y1 + uy * (R_PIECE - 3)
+                ex, ey = x2 - ux * (R_PIECE + 2), y2 - uy * (R_PIECE + 2)
+                dash = () if kind == 'hint' else (9, 6)
+                cv.create_line(sx, sy, ex, ey, fill=col, width=4, arrow=tk.LAST,
+                               arrowshape=(16, 20, 9), dash=dash, capstyle=tk.ROUND)
+                cv.create_oval(x2 - R_PIECE - 4, y2 - R_PIECE - 4, x2 + R_PIECE + 4, y2 + R_PIECE + 4,
+                               outline=col, width=3, dash=dash)
+
+    # ==================================================================
+    # 鼠标交互
+    # ==================================================================
+    def _can_human_move(self):
+        return (not self.game.result()) and (self.game.turn in self.human_sides) and not self.ai_thinking
+
+    def _on_motion(self, event):
+        sq = self._pixel_to_square(event.x, event.y)
+        cursor = 'arrow'
+        if sq is not None and self._can_human_move():
+            r, c = sq
+            if (r, c) in self.legal_targets:
+                cursor = 'hand2'
+            else:
+                p = self.game.board[r * 9 + c]
+                if p != '.' and ((p.isupper() and self.game.turn == RED) or
+                                 (p.islower() and self.game.turn == BLACK)):
+                    cursor = 'hand2'
+        self.canvas.configure(cursor=cursor)
+
+    def _clear_selection(self):
+        self.selected = None
+        self.legal_targets = {}
+
+    def _on_click(self, event):
+        sq = self._pixel_to_square(event.x, event.y)
+        if sq is None:
+            self._clear_selection()
+            self._redraw()
+            return
+        if self.game.result():
+            self.chat('sys', '棋局已经结束啦，点“新局”再来一盘，或者回复“悔棋”复盘。')
+            return
+        if not self._can_human_move():
+            if self.ai_thinking:
+                self.chat('sys', '电脑正在想棋，稍等一下…')
+            elif self.mode_key != 'pvp':
+                self.chat('sys', f'现在是{side_name(self.game.turn)}走棋。')
+            return
+        r, c = sq
+        if self.selected is not None and (r, c) in self.legal_targets:
+            mv = self.legal_targets[(r, c)]
+            self._clear_selection()
+            self._do_move(mv, source='human')
+            return
+        p = self.game.board[r * 9 + c]
+        side = self.game.turn
+        if p != '.' and ((p.isupper() and side == RED) or (p.islower() and side == BLACK)):
+            self.selected = (r, c)
+            self.legal_targets = {}
+            for mv in self.game.legal_moves():
+                if mv[0] == r and mv[1] == c:
+                    self.legal_targets[(mv[2], mv[3])] = mv
+        else:
+            self._clear_selection()
+        self._redraw()
+
+    # ==================================================================
+    # 走棋 / 悔棋 / 新局
+    # ==================================================================
+    def _is_ai_turn(self):
+        return (self.mode_key != 'pvp' and self.game.turn not in self.human_sides
+                and not self.game.result())
+
+    def _do_move(self, mv, source='human'):
+        game = self.game
+        if game.result():
+            return
+        if mv not in game.legal_moves():
+            return
+        side = game.turn
+        nota = move_to_notation(game.board, mv, side)
+        game.make_move(mv)
+        self.version += 1
+        self._clear_selection()
+        self.hint = None
+        self.coach.on_position_changed()
+        self._redraw()
+        if source == 'human':
+            if self.mode_key == 'pvp':
+                self.chat('you', f'{side_name(side)}走：{nota}', raw=True)
+            else:
+                self.chat('you', f'你走：{nota}', raw=True)
+        else:
+            self.chat('coach', f'电脑走：{nota}', raw=True)
+        result = game.result()
+        if result:
+            self._announce_result(result)
+        elif self._is_ai_turn():
+            self._start_ai()
+        self._update_status()
+
+    def _announce_result(self, result):
+        winner = result['winner']
+        if winner is None:
+            self.chat('warn', f'棋局结束：{result["text"]}。点“新局”可以再来一盘。')
+        elif self.mode_key == 'pvp':
+            self.chat('warn', f'棋局结束：{result["text"]}。点“新局”可以再来一盘。')
+        elif winner in self.human_sides:
+            self.chat('coach', f'🎉 棋局结束：{result["text"]}——恭喜你赢了！点“新局”再来一盘，或者回复“悔棋”复盘。')
+        else:
+            self.chat('coach', f'棋局结束：{result["text"]}。这局电脑赢了，别灰心！可以点“新局”再来，或者回复“悔棋”看看哪里能改进。')
+
+    def _start_ai(self):
+        if not self._is_ai_turn() or self.ai_thinking:
+            return
+        game = self.game
+        side = game.turn
+        ver = self.version
+        board = game.board[:]
+        level = self.level
+        max_depth, tl = LEVEL_PARAMS[level]
+        self.ai_thinking = True
+        self._update_status()
+
+        def work():
+            try:
+                res = engine.Engine().search(board, side, max_depth=max_depth, time_limit=tl)
+                mv = res['move']
+                if (mv is not None and level == '入门' and res['scores']):
+                    top = res['scores']
+                    best_sc = top[0][1]
+                    pool = [m for m, s in top[:3] if best_sc - s <= 60]
+                    if pool:
+                        mv = random.choice(pool)
+                self.q.put(('ai', ver, mv))
+            except Exception as e:  # pragma: no cover
+                self.q.put(('ai_error', ver, str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _do_undo(self, announce=True):
+        game = self.game
+        if not game.history:
+            self.chat('sys', '现在还是开局，没有棋可以悔。')
+            return
+        game.undo()
+        if self.mode_key != 'pvp':
+            while game.history and game.turn not in self.human_sides:
+                game.undo()
+        self.version += 1
+        self.ai_thinking = False
+        self._clear_selection()
+        self.hint = None
+        self.coach.on_position_changed()
+        if announce:
+            extra = '回到你走之前的局面。' if self.mode_key != 'pvp' else ''
+            self.chat('sys', '已悔棋。' + extra)
+        self._redraw()
+        if self._is_ai_turn():
+            self._start_ai()
+        self._update_status()
+
+    def _new_game(self, silent=False):
+        self.game = Game()
+        self.version += 1
+        self.ai_thinking = False
+        self._clear_selection()
+        self.hint = None
+        if hasattr(self, 'coach'):
+            self.coach.on_position_changed()
+        self._redraw()
+        if not silent:
+            if self.mode_key == 'red_ai':
+                msg = '新的一局开始。你执红先走，直接点棋子走一步吧。'
+            elif self.mode_key == 'black_ai':
+                msg = '新的一局开始。你执黑，电脑（红方）先走。'
+            else:
+                msg = '新的一局开始。双人对弈，红方先走。'
+            self.chat('sys', msg)
+        self._update_status()
+        if self._is_ai_turn():
+            self._start_ai()
+
+    # ==================================================================
+    # 聊天输入与后台任务
+    # ==================================================================
+    def _on_send(self):
+        text = self.entry.get().strip()
+        if not text:
+            return
+        self.entry.delete(0, tk.END)
+        self._send_text(text)
+
+    def _send_text(self, text):
+        text = (text or '').strip()
+        if not text:
+            return
+        if self.coach_busy:
+            self.chat('sys', '我还在想上一条呢，稍等一下…')
+            return
+        self.chat('you', text)
+        self.coach_busy = True
+        self._set_input_enabled(False)
+        self._update_status()
+        ver = self.version
+        snapshot = self.game.clone()
+
+        def work():
+            try:
+                reply = self.coach.respond(text, snapshot)
+            except Exception as e:  # pragma: no cover
+                reply = Reply(f'哎呀，出了点小问题：{e}')
+            self.q.put(('reply', ver, reply))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _run_action(self, action):
+        name = action[0]
+        if name == 'play':
+            mv = action[1]
+            if self.game.result() or not self._can_human_move():
+                self.chat('sys', '现在不能走这步（轮到电脑或棋局已结束）。')
+                return
+            self.hint = None
+            self._do_move(mv, source='human')
+        elif name == 'undo':
+            self._do_undo(True)
+        elif name == 'new':
+            self._new_game(silent=False)
+
+    def _poll_queue(self):
+        try:
+            while True:
+                msg = self.q.get_nowait()
+                self._handle_msg(msg)
+        except queue.Empty:
+            pass
+        except Exception as e:  # pragma: no cover
+            print('poll error:', e)
+        try:
+            self.root.after(50, self._poll_queue)
+        except Exception:
+            pass
+
+    def _handle_msg(self, msg):
+        kind = msg[0]
+        if kind == 'reply':
+            _, ver, reply = msg
+            self.coach_busy = False
+            self._set_input_enabled(True)
+            if ver != self.version:
+                if reply.text:
+                    self.chat('coach', reply.text)
+                self.chat('sys', '（提示：棋盘已经变化，上面这条分析是针对之前局面的，仅供参考。）')
+                self.coach.on_position_changed()
+                self._update_status()
+                return
+            self.hint = (reply.highlight, reply.kind or 'hint') if reply.highlight else None
+            if reply.text:
+                self.chat('coach', reply.text)
+            if reply.action:
+                self._run_action(reply.action)
+            self._redraw()
+            self._update_status()
+        elif kind == 'ai':
+            _, ver, mv = msg
+            if ver != self.version:
+                return  # 过期结果（已悔棋/新局/换模式），丢弃
+            self.ai_thinking = False
+            if self._is_ai_turn() and mv is not None:
+                self._do_move(mv, source='ai')
+            self._update_status()
+        elif kind == 'ai_error':
+            _, ver, err = msg
+            if ver != self.version:
+                return
+            self.ai_thinking = False
+            self.chat('warn', f'电脑走棋出错：{err}。可以点“悔棋”或“新局”重试。')
+            self._update_status()
+        elif kind == 'status':
+            if self.coach_busy:
+                self._update_status(extra=msg[1])
+
+    # ==================================================================
+    # 顶部按钮与设置
+    # ==================================================================
+    def _on_new_click(self):
+        self._new_game(silent=False)
+
+    def _on_mode_change(self, event=None):
+        opt = self.mode_var.get()
+        if opt not in MODE_KEYS:
+            return
+        self.mode_key, hs = MODE_KEYS[opt]
+        self.human_sides = set(hs)
+        self.coach.human_sides = set(hs)
+        self._new_game(silent=False)
+
+    def _on_level_change(self, event=None):
+        self.level = self.level_var.get()
+        self.chat('sys', f'电脑难度已设为“{self.level}”。')
+
+    def _copy_position(self):
+        try:
+            text = llm_mod.build_share_text(self.game)
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update_idletasks()
+            self.chat('sys', '已把当前局面（棋盘图 + FEN + 最近着法）复制到剪贴板，直接粘贴到和 AI 的对话里就能提问。')
+        except Exception as e:
+            self.chat('warn', f'复制失败：{e}')
+
+    def _open_settings(self):
+        win = tk.Toplevel(self.root)
+        win.title('AI 问答设置')
+        win.configure(bg=C_PANEL)
+        win.resizable(False, False)
+        win.transient(self.root)
+        cfg = llm_mod.load_config(CONFIG_PATH)
+
+        tk.Label(win, text='接入任意 OpenAI 兼容接口后，本地教练听不懂的问题会自动问 AI。\n不填 API Key 则只用本地教练（着法分析、提示、局势、威胁、应将都能用，且不联网）。',
+                 bg=C_PANEL, fg='#6B5B45', font=(self.ui_font, 9), justify='left').grid(
+            row=0, column=0, columnspan=2, sticky='w', padx=14, pady=(12, 4))
+
+        rows = [
+            ('base_url', '接口地址', '例如 https://api.deepseek.com/v1 或 https://api.openai.com/v1'),
+            ('model', '模型名称', '例如 deepseek-chat 或 gpt-4o-mini'),
+            ('api_key', 'API Key', '留空表示不启用 AI 问答（只保存后即关闭）'),
+        ]
+        vars_ = {}
+        r = 1
+        for key, label, tip in rows:
+            tk.Label(win, text=label, bg=C_PANEL, fg=C_TEXT, font=(self.ui_font, 10)).grid(
+                row=r, column=0, sticky='e', padx=(14, 6), pady=(8, 0))
+            v = tk.StringVar(value=cfg.get(key, ''))
+            e = tk.Entry(win, textvariable=v, width=40, font=(self.ui_font, 10),
+                         show='*' if key == 'api_key' else '')
+            e.grid(row=r, column=1, sticky='w', padx=(0, 14), pady=(8, 0))
+            tk.Label(win, text=tip, bg=C_PANEL, fg='#94846E', font=(self.ui_font, 8)).grid(
+                row=r + 1, column=1, sticky='w', padx=(0, 14))
+            vars_[key] = v
+            r += 2
+
+        def save():
+            new_cfg = {
+                'base_url': vars_['base_url'].get().strip() or llm_mod.DEFAULT_CONFIG['base_url'],
+                'model': vars_['model'].get().strip() or llm_mod.DEFAULT_CONFIG['model'],
+                'api_key': vars_['api_key'].get().strip(),
+            }
+            try:
+                llm_mod.save_config(CONFIG_PATH, new_cfg)
+            except Exception as e:
+                self.chat('warn', f'保存设置失败：{e}')
+                return
+            self.cfg = new_cfg
+            self.llm_client = llm_mod.LLMClient(new_cfg) if llm_mod.config_enabled(new_cfg) else None
+            self.coach.set_llm(self.llm_client)
+            if self.llm_client:
+                self.chat('sys', 'AI 设置已保存，AI 问答已开启：遇到本地教练答不上来的问题会自动问 AI。')
+            else:
+                self.chat('sys', 'AI 设置已保存（未填写 API Key），继续使用本地教练。')
+            self._update_status()
+            win.destroy()
+
+        btns = tk.Frame(win, bg=C_PANEL)
+        btns.grid(row=r, column=0, columnspan=2, pady=14)
+        ttk.Button(btns, text='保存', command=save, width=10).pack(side='left', padx=6)
+        ttk.Button(btns, text='取消', command=win.destroy, width=10).pack(side='left', padx=6)
+        win.update_idletasks()
+        # 居中到主窗口
+        try:
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 3
+            win.geometry(f'+{max(0, x)}+{max(0, y)}')
+        except Exception:
+            pass
+        win.grab_set()
+        win.focus_set()
+
+    def _on_close(self):
+        self.root.destroy()
+
+
+def _log_error(exc_type, exc_value, exc_tb):
+    """把未捕获的异常写到 error.log（用 pythonw 启动时没有控制台可看）。"""
+    import traceback
+    import datetime
+    try:
+        with open(os.path.join(BASE_DIR, 'error.log'), 'a', encoding='utf-8') as f:
+            f.write(datetime.datetime.now().isoformat(timespec='seconds') + '\n')
+            traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+            f.write('\n')
+    except Exception:
+        pass
+
+
+def main():
+    root = tk.Tk()
+    root.report_callback_exception = _log_error
+    sys.excepthook = _log_error
+    try:
+        threading.excepthook = lambda args: _log_error(args.exc_type, args.exc_value, args.exc_traceback)
+    except Exception:
+        pass
+    try:
+        XiangqiApp(root)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        _log_error(*sys.exc_info())
+        raise
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()

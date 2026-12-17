@@ -1,0 +1,9 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 本地运行产物
+error.log
+
+# 个人配置（可能包含 API Key，请勿提交）
+config.json
