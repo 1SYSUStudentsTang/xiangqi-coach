@@ -584,7 +584,6 @@ class Coach:
         if self.llm is None:
             return Reply(FALLBACK_TEXT)
         side = game.turn
-        self._emit_status('正在问 AI，请稍候…')
         hint = None
         try:
             res = engine.Engine().search(game.board, side, max_depth=3, time_limit=0.6)
@@ -592,6 +591,8 @@ class Coach:
                 hint = f'{move_to_notation(game.board, res["move"], side)}（本地快算推荐，仅供参考）'
         except Exception:
             hint = None
+        # 提示“正在问 AI”放在本地快算之后：状态栏显示它时，说明已进入纯网络等待
+        self._emit_status('正在问 AI，请稍候…')
         try:
             text = self.llm.ask_with_context(raw, game, hint=hint)
         except Exception as e:

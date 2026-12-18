@@ -7,6 +7,7 @@
 import os
 import sys
 import math
+import time
 import random
 import threading
 import queue
@@ -20,6 +21,7 @@ if BASE_DIR not in sys.path:
 import rules
 import engine
 import llm as llm_mod
+import sound as sound_mod
 from game import Game
 from coach import Coach, Reply
 from rules import RED, BLACK, DISPLAY, other, side_name, move_to_notation
@@ -57,6 +59,15 @@ MODE_KEYS = {
 LEVEL_OPTIONS = ['入门', '普通', '较强']
 LEVEL_PARAMS = {'入门': (2, 0.3), '普通': (4, 1.2), '较强': (6, 2.6)}
 
+# 节奏：落子滑行动画时长 slide(ms)、落定后的光环/吃子余韵时长 settle(ms)、
+# 电脑从开始思考到真正落子的最短等待时间 ai_min(ms)——只影响观感，不影响棋力。
+PACE_OPTIONS = ['快', '标准', '慢']
+PACE_PARAMS = {
+    '快': {'slide': 140, 'settle': 110, 'ai_min': 260},
+    '标准': {'slide': 230, 'settle': 190, 'ai_min': 800},
+    '慢': {'slide': 360, 'settle': 260, 'ai_min': 1500},
+}
+
 
 def pick_font(root, candidates, default='Arial'):
     try:
@@ -67,6 +78,14 @@ def pick_font(root, candidates, default='Arial'):
         if name in fams:
             return name
     return default
+
+
+def _blend(c1, c2, t):
+    """两个 #RRGGBB 颜色按 t（0→c1，1→c2）线性混合。"""
+    t = max(0.0, min(1.0, t))
+    a = (int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16))
+    b = (int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16))
+    return '#%02X%02X%02X' % tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
 
 
 class XiangqiApp:
@@ -84,13 +103,27 @@ class XiangqiApp:
         self.q = queue.Queue()
         self.version = 0
         self.coach_busy = False
+        self.llm_waiting = False       # 教练正在等待 AI 接口（网络等待时不阻塞棋盘操作）
         self.ai_thinking = False
         self.selected = None
         self.legal_targets = {}        # (r,c) -> move
         self.hint = None               # (move, kind)
         self.level = LEVEL_OPTIONS[1]
+        self.pace = PACE_OPTIONS[1]
+        self.pace_params = dict(PACE_PARAMS[self.pace])
         self.mode_key, hs = MODE_KEYS[MODE_OPTIONS[0]]
         self.human_sides = set(hs)
+
+        # 动画 / 反馈 / 电脑落子节奏相关状态
+        self.sound = sound_mod.SoundPlayer(enabled=True)
+        self.effect = None             # 正在播放的落子/吃子动画
+        self.flash = None              # 无效点击的红色提示圈
+        self.banner = None             # 胜负横幅 {'title', 'sub'}
+        self.pending_result = None     # 动画播完后再宣布的胜负结果
+        self.pending_ai = None         # 引擎已算好、等待“最短思考时间”到点的电脑着法
+        self.ai_start_time = 0.0
+        self._anim_timer = None
+        self._pending_timer = None
 
         self._setup_style()
         self._build_ui()
@@ -143,7 +176,7 @@ class XiangqiApp:
         right = tk.Frame(main, bg=C_PANEL, highlightbackground='#5A4632', highlightthickness=1)
         right.grid(row=0, column=1, sticky='nsew')
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(2, weight=1)
+        right.rowconfigure(3, weight=1)
 
         # 状态栏
         head = tk.Frame(right, bg='#3E3125')
@@ -155,13 +188,13 @@ class XiangqiApp:
                                      bg='#3E3125', fg='#C9B79A', padx=10)
         self.engine_label.pack(side='right')
 
-        # 控制栏
+        # 控制栏（第一行：模式 / 难度 / 节奏）
         ctrl = tk.Frame(right, bg=C_PANEL)
         ctrl.grid(row=1, column=0, sticky='ew', padx=10, pady=(8, 2))
         tk.Label(ctrl, text='模式', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
         self.mode_var = tk.StringVar(value=MODE_OPTIONS[0])
         self.mode_box = ttk.Combobox(ctrl, textvariable=self.mode_var, values=MODE_OPTIONS,
-                                     state='readonly', width=14, font=(self.ui_font, 9))
+                                     state='readonly', width=13, font=(self.ui_font, 9))
         self.mode_box.pack(side='left', padx=(4, 8))
         self.mode_box.bind('<<ComboboxSelected>>', self._on_mode_change)
         tk.Label(ctrl, text='难度', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
@@ -170,13 +203,30 @@ class XiangqiApp:
                                       state='readonly', width=4, font=(self.ui_font, 9))
         self.level_box.pack(side='left', padx=(4, 8))
         self.level_box.bind('<<ComboboxSelected>>', self._on_level_change)
-        ttk.Button(ctrl, text='新局', command=self._on_new_click, width=5).pack(side='left', padx=2)
-        ttk.Button(ctrl, text='悔棋', command=lambda: self._do_undo(True), width=5).pack(side='left', padx=2)
-        ttk.Button(ctrl, text='AI设置', command=self._open_settings, width=7).pack(side='right')
+        tk.Label(ctrl, text='节奏', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
+        self.pace_var = tk.StringVar(value=self.pace)
+        self.pace_box = ttk.Combobox(ctrl, textvariable=self.pace_var, values=PACE_OPTIONS,
+                                     state='readonly', width=4, font=(self.ui_font, 9))
+        self.pace_box.pack(side='left', padx=(4, 8))
+        self.pace_box.bind('<<ComboboxSelected>>', self._on_pace_change)
+
+        # 控制栏（第二行：新局 / 悔棋 / 音效 / AI设置）
+        actions = tk.Frame(right, bg=C_PANEL)
+        actions.grid(row=2, column=0, sticky='ew', padx=10, pady=(2, 2))
+        ttk.Button(actions, text='新局', command=self._on_new_click, width=6).pack(side='left', padx=2)
+        ttk.Button(actions, text='悔棋', command=lambda: self._do_undo(True), width=6).pack(side='left', padx=2)
+        self.sound_var = tk.BooleanVar(value=bool(self.sound.enabled))
+        self.sound_chk = tk.Checkbutton(actions, text='音效', variable=self.sound_var,
+                                        command=self._on_sound_toggle, font=(self.ui_font, 9),
+                                        bg=C_PANEL, fg='#4A3F32', activebackground=C_PANEL,
+                                        activeforeground='#4A3F32', selectcolor='#FFFDF8',
+                                        highlightthickness=0, bd=0, padx=2, cursor='hand2')
+        self.sound_chk.pack(side='left', padx=(8, 2))
+        ttk.Button(actions, text='AI设置', command=self._open_settings, width=8).pack(side='right', padx=2)
 
         # 聊天区
         chat_wrap = tk.Frame(right, bg=C_PANEL)
-        chat_wrap.grid(row=2, column=0, sticky='nsew', padx=10, pady=(6, 2))
+        chat_wrap.grid(row=3, column=0, sticky='nsew', padx=10, pady=(6, 2))
         chat_wrap.rowconfigure(0, weight=1)
         chat_wrap.columnconfigure(0, weight=1)
         self.chat_text = tk.Text(chat_wrap, wrap='word', font=(self.ui_font, 10), bg='#FFFDF8',
@@ -194,7 +244,7 @@ class XiangqiApp:
 
         # 快捷按钮
         quick = tk.Frame(right, bg=C_PANEL)
-        quick.grid(row=3, column=0, sticky='ew', padx=10, pady=(4, 2))
+        quick.grid(row=4, column=0, sticky='ew', padx=10, pady=(4, 2))
         quick_buttons = [
             ('提示一步', lambda: self._send_text('提示')),
             ('分析局面', lambda: self._send_text('分析局面')),
@@ -206,7 +256,7 @@ class XiangqiApp:
 
         # 输入区
         inp = tk.Frame(right, bg=C_PANEL)
-        inp.grid(row=4, column=0, sticky='ew', padx=10, pady=(4, 10))
+        inp.grid(row=5, column=0, sticky='ew', padx=10, pady=(4, 10))
         inp.columnconfigure(0, weight=1)
         self.entry = tk.Entry(inp, font=(self.ui_font, 11), relief='flat', bg='#FFFFFF',
                               highlightthickness=1, highlightbackground='#C9BBA3',
@@ -238,7 +288,8 @@ class XiangqiApp:
                   '• 走之前可以先问我：“炮二平五行不行？”我会告诉你这步好不好、更好的走法是什么；\n'
                   '• 不知道走什么就问我：“该我走什么”；\n'
                   '• 回复“走”按刚才说好的那步落子，“听你的”让我替你选，“换一个”换方案，“悔棋”“重来”随时可用；\n'
-                  '• 也可以问“现在局势怎么样”“对方有什么威胁”，或者直接点左边的棋子和右边按钮。')
+                  '• 也可以问“现在局势怎么样”“对方有什么威胁”，或者直接点左边的棋子和右边按钮；\n'
+                  '• 落子有滑行动画、吃子特效和音效，电脑落子前会先停一下让你看清；觉得太快或太慢，可以在上面调“节奏”（快 / 标准 / 慢），音效可随时勾选开关。')
 
     def _set_input_enabled(self, enabled):
         state = 'normal' if enabled else 'disabled'
@@ -254,12 +305,23 @@ class XiangqiApp:
             self.turn_label.configure(text=f'● 对局结束：{res["text"]}', fg='#F7E7C6')
         elif self.ai_thinking:
             self.turn_label.configure(text=f'● {side_name(game.turn)}（电脑）思考中…', fg='#FFD54F')
+        elif self.effect is not None:
+            eff = self.effect
+            if eff['source'] == 'ai':
+                who = '电脑'
+            elif self.mode_key == 'pvp':
+                who = side_name(eff['side'])
+            else:
+                who = '你'
+            self.turn_label.configure(text=f'● {who}落子中…', fg='#F7E7C6')
         else:
             side = game.turn
             if self.mode_key == 'pvp':
                 who = '（红方）' if side == RED else '（黑方）'
-            else:
+            elif side in self.human_sides:
                 who = '（轮到你）'
+            else:
+                who = '（电脑）'
             color = '#FF8A80' if side == RED else '#B0BEC5'
             text = f'● {side_name(side)}走棋{who}'
             if extra:
@@ -325,9 +387,23 @@ class XiangqiApp:
         cv.delete('all')
         self._draw_board(cv)
         game = self.game
+        now = time.perf_counter()
 
-        # 上一步起止位置
-        if game.last_move:
+        # 动画相位：slide = 棋子飞行中（未落定）；settle = 已落定、播放收尾光环；None = 无动画
+        eff = self.effect
+        phase = None
+        p_slide = 0.0
+        if eff is not None:
+            t_ms = (now - eff['t0']) * 1000.0
+            if t_ms < eff['slide_ms']:
+                phase = 'slide'
+                p_slide = max(0.0, min(1.0, t_ms / float(eff['slide_ms'])))
+            else:
+                phase = 'settle'
+        landed = phase != 'slide'
+
+        # 上一步起止位置（落定后显示）
+        if game.last_move and landed:
             fr, fc, tr, tc = game.last_move
             for (r, c) in ((fr, fc), (tr, tc)):
                 x, y = self._pt(r, c)
@@ -347,25 +423,20 @@ class XiangqiApp:
                     cv.create_oval(x - R_PIECE - 3, y - R_PIECE - 3, x + R_PIECE + 3, y + R_PIECE + 3,
                                    outline=C_CAPTURE, width=4)
 
-        # 棋子
+        # 棋子（飞行途中先不画终点上的那枚，交给动画来画）
+        fly_to = None
+        if phase == 'slide':
+            fly_to = eff['mv'][2] * 9 + eff['mv'][3]
         for idx, p in enumerate(game.board):
-            if p == '.':
+            if p == '.' or idx == fly_to:
                 continue
             r, c = divmod(idx, 9)
             x, y = self._pt(r, c)
-            color = C_RED if p.isupper() else C_BLACK
-            cv.create_oval(x - R_PIECE + 2, y - R_PIECE + 3, x + R_PIECE + 2, y + R_PIECE + 3,
-                           fill='#B8935A', outline='')
-            cv.create_oval(x - R_PIECE, y - R_PIECE, x + R_PIECE, y + R_PIECE,
-                           fill=C_PIECE_FACE, outline='#7A5A36', width=2)
-            cv.create_oval(x - R_PIECE + 4, y - R_PIECE + 4, x + R_PIECE - 4, y + R_PIECE - 4,
-                           outline=color, width=1)
-            cv.create_text(x, y, text=DISPLAY[p], fill=color,
-                           font=(self.piece_font, 21, 'bold'))
+            self._draw_piece(cv, x, y, p, R_PIECE)
 
-        # 被将军的将/帅
+        # 被将军的将/帅（落定后再显示提醒）
         over = game.result()
-        if not over and game.in_check(game.turn):
+        if not over and landed and game.in_check(game.turn):
             kchar = 'K' if game.turn == RED else 'k'
             if kchar in game.board:
                 idx = game.board.index(kchar)
@@ -374,8 +445,12 @@ class XiangqiApp:
                 cv.create_oval(x - R_PIECE - 5, y - R_PIECE - 5, x + R_PIECE + 5, y + R_PIECE + 5,
                                outline='#E53935', width=4, dash=(5, 3))
 
-        # 建议 / 提议 箭头
-        if self.hint and not over:
+        # 落子 / 吃子动画特效
+        if eff is not None:
+            self._draw_effect(cv, eff, now, phase, p_slide)
+
+        # 建议 / 提议 箭头（不在动画中）
+        if self.hint and not over and eff is None:
             mv, kind = self.hint
             if mv in game.legal_moves():
                 fr, fc, tr, tc = mv
@@ -393,11 +468,221 @@ class XiangqiApp:
                 cv.create_oval(x2 - R_PIECE - 4, y2 - R_PIECE - 4, x2 + R_PIECE + 4, y2 + R_PIECE + 4,
                                outline=col, width=3, dash=dash)
 
+        # 无效点击的红色提示圈
+        if self.flash is not None:
+            self._draw_flash(cv, now)
+
+        # 胜负横幅（动画结束后）
+        if self.banner and eff is None:
+            self._draw_banner(cv)
+
+    def _draw_piece(self, cv, x, y, p, rad):
+        """在 (x, y) 画一枚棋子，rad 为半径。"""
+        color = C_RED if p.isupper() else C_BLACK
+        sh = rad / float(R_PIECE)
+        cv.create_oval(x - rad + 2 * sh, y - rad + 3 * sh, x + rad + 2 * sh, y + rad + 3 * sh,
+                       fill='#B8935A', outline='')
+        cv.create_oval(x - rad, y - rad, x + rad, y + rad,
+                       fill=C_PIECE_FACE, outline='#7A5A36', width=2)
+        cv.create_oval(x - rad + 4 * sh, y - rad + 4 * sh, x + rad - 4 * sh, y + rad - 4 * sh,
+                       outline=color, width=1)
+        fs = max(8, int(round(21 * sh)))
+        cv.create_text(x, y, text=DISPLAY[p], fill=color, font=(self.piece_font, fs, 'bold'))
+
+    def _draw_effect(self, cv, eff, now, phase, p):
+        """落子/吃子动画：滑行、残影、被吃棋子红闪缩小、冲击波、落定光环。"""
+        fr, fc, tr, tc = eff['mv']
+        x1, y1 = self._pt(fr, fc)
+        x2, y2 = self._pt(tr, tc)
+        piece = eff['piece']
+        captured = eff['captured']
+
+        def ease_out(t):
+            t = max(0.0, min(1.0, t))
+            return 1.0 - (1.0 - t) ** 3
+
+        if phase == 'slide':
+            e = ease_out(p)
+            mx, my = x1 + (x2 - x1) * e, y1 + (y2 - y1) * e
+
+            # 残影：沿路径拖出两个逐渐淡入棋盘底色的圆
+            for k, lag in ((1, 0.10), (2, 0.20)):
+                pe = ease_out(max(0.0, p - lag))
+                tx, ty = x1 + (x2 - x1) * pe, y1 + (y2 - y1) * pe
+                col = _blend(C_PIECE_FACE, C_BOARD, 0.45 + 0.22 * k)
+                rr = R_PIECE - 4 - 2 * k
+                cv.create_oval(tx - rr, ty - rr, tx + rr, ty + rr, fill=col, outline='')
+
+            # 被吃的棋子：先红闪，再缩小消失；同时向外扩散一圈冲击波
+            if captured != '.':
+                flash = max(0.0, 1.0 - p / 0.45) if p < 0.45 else 0.0
+                shrink = 0.0 if p < 0.22 else ease_out((p - 0.22) / 0.78)
+                rad = R_PIECE * max(0.0, 1.0 - shrink * 0.96)
+                face = _blend(C_PIECE_FACE, '#F2645A', flash)
+                if rad > 3:
+                    cv.create_oval(x2 - rad + 2, y2 - rad + 3, x2 + rad + 2, y2 + rad + 3,
+                                   fill='#B8935A', outline='')
+                    cv.create_oval(x2 - rad, y2 - rad, x2 + rad, y2 + rad,
+                                   fill=face, outline='#7A3A2A', width=2)
+                    cv.create_text(x2, y2, text=DISPLAY[captured],
+                                   fill=C_RED if captured.isupper() else C_BLACK,
+                                   font=(self.piece_font, max(8, int(round(21 * rad / R_PIECE))), 'bold'))
+                ring_r = R_PIECE + 4 + p * 26
+                ring_col = _blend('#E53935', C_BOARD, 0.12 + 0.80 * p)
+                cv.create_oval(x2 - ring_r, y2 - ring_r, x2 + ring_r, y2 + ring_r,
+                               outline=ring_col, width=max(1.0, 4.2 - 2.8 * p))
+
+            # 飞行中的棋子：略放大一点，落点前收回到正常大小
+            rad = R_PIECE * (1.0 + 0.10 * math.sin(math.pi * min(1.0, p * 1.12)))
+            self._draw_piece(cv, mx, my, piece, rad)
+        else:
+            # 落定收尾：从落点向外扩散一圈光环，逐渐融入棋盘底色
+            t_ms = (now - eff['t0']) * 1000.0
+            sp = max(0.0, min(1.0, (t_ms - eff['slide_ms']) / max(1.0, float(eff['settle_ms']))))
+            if captured != '.':
+                base_col = C_CAPTURE
+                ring_r = R_PIECE + 3 + ease_out(sp) * 24
+                width0 = 4.2
+            else:
+                base_col = '#D98A1F'
+                ring_r = R_PIECE + 3 + ease_out(sp) * 13
+                width0 = 3.2
+            cv.create_oval(x2 - ring_r, y2 - ring_r, x2 + ring_r, y2 + ring_r,
+                           outline=_blend(base_col, C_BOARD, 0.15 + 0.8 * sp),
+                           width=max(1.0, width0 * (1.0 - sp) + 0.6))
+
+    def _draw_flash(self, cv, now):
+        """无效点击：在被点的格子上闪一圈收缩的红圈。"""
+        fl = self.flash
+        ms = max(1.0, float(fl.get('ms', 340)))
+        t = max(0.0, min(1.0, (now - fl['t0']) * 1000.0 / ms))
+        r, c = fl['square']
+        x, y = self._pt(r, c)
+        rad = R_PIECE + 8 - 6 * t
+        col = _blend('#E53935', C_BOARD, 0.10 + 0.80 * t)
+        cv.create_oval(x - rad, y - rad, x + rad, y + rad, outline=col, width=3)
+
+    def _draw_banner(self, cv):
+        """对局结束横幅。"""
+        b = self.banner
+        cx = MARGIN_X + 4 * CELL
+        cy = MARGIN_Y + 4.5 * CELL
+        w, h = 392, 112
+        cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2,
+                            fill='#2B2118', outline='#E3B566', width=3)
+        cv.create_rectangle(cx - w / 2 + 6, cy - h / 2 + 6, cx + w / 2 - 6, cy + h / 2 - 6,
+                            outline='#8C6A3C', width=1)
+        cv.create_text(cx, cy - 16, text=b['title'], fill='#FFE9B0',
+                       font=(self.ui_font, 22, 'bold'))
+        if b.get('sub'):
+            cv.create_text(cx, cy + 28, text=b['sub'], fill='#E8D5AE',
+                           font=(self.ui_font, 11))
+
+    # ==================================================================
+    # 动画 / 反馈 / 电脑落子节奏
+    # ==================================================================
+    def _schedule_frame(self):
+        if self._anim_timer is None:
+            self._anim_timer = self.root.after(16, self._anim_tick)
+
+    def _cancel_anim_timer(self):
+        if self._anim_timer is not None:
+            try:
+                self.root.after_cancel(self._anim_timer)
+            except Exception:
+                pass
+            self._anim_timer = None
+
+    def _cancel_pending_timer(self):
+        if self._pending_timer is not None:
+            try:
+                self.root.after_cancel(self._pending_timer)
+            except Exception:
+                pass
+            self._pending_timer = None
+
+    def _cancel_animations(self):
+        """取消正在播放的动画、待播放的电脑着法（悔棋 / 新局 / 换模式时用）。"""
+        self._cancel_anim_timer()
+        self._cancel_pending_timer()
+        self.effect = None
+        self.flash = None
+        self.pending_ai = None
+        self.pending_result = None
+
+    def _anim_tick(self):
+        """动画帧循环：约 60fps，驱动滑行、吃子特效、提示圈，并在结束时收尾。"""
+        self._anim_timer = None
+        now = time.perf_counter()
+        finished = None
+        eff = self.effect
+        if eff is not None and (now - eff['t0']) * 1000.0 >= eff['total_ms']:
+            self.effect = None
+            finished = eff
+        fl = self.flash
+        if fl is not None and (now - fl['t0']) * 1000.0 >= fl.get('ms', 340):
+            self.flash = None
+        if finished is not None:
+            self._redraw()
+            self._on_effect_done(finished)
+        elif eff is not None or fl is not None:
+            self._redraw()
+        if self.effect is not None or self.flash is not None:
+            self._schedule_frame()
+
+    def _on_effect_done(self, eff):
+        """一次落子动画播完后：宣布胜负 / 提醒将军 / 开始电脑思考 / 播放等待中的电脑着法。"""
+        game = self.game
+        if self.pending_result is not None:
+            res = self.pending_result
+            self.pending_result = None
+            self._announce_result(res)
+        elif not game.result():
+            if game.in_check(game.turn):
+                self.sound.play('check')
+                self.chat('warn', f'将军！{side_name(game.turn)}必须应将。')
+            if self._is_ai_turn() and not self.ai_thinking:
+                self._start_ai()  # 人类这步播完，电脑才开始想（动画期间不抢 CPU）
+        self._maybe_play_pending_ai()
+        self._update_status()
+
+    def _maybe_play_pending_ai(self):
+        """电脑着法已算好：等“最短思考时间”到点、且当前动画播完后，再播放它的落子。"""
+        p = self.pending_ai
+        if p is None:
+            return
+        if p['ver'] != self.version or not self._is_ai_turn():
+            self.pending_ai = None
+            self._cancel_pending_timer()
+            return
+        if self.effect is not None:
+            return  # 当前动画还没播完，_on_effect_done 会再次调用这里
+        if self.coach_busy and not self.llm_waiting:
+            return  # 本地教练在算，等它出结果（_handle_msg 里会再调用这里），避免两个计算线程打架
+        wait_ms = (p['ready_at'] - time.perf_counter()) * 1000.0
+        if wait_ms > 0:
+            self._cancel_pending_timer()
+            self._pending_timer = self.root.after(max(1, int(wait_ms) + 5), self._on_pending_timer)
+            return
+        self.pending_ai = None
+        self._cancel_pending_timer()
+        self.ai_thinking = False
+        self._do_move(p['mv'], source='ai')
+
+    def _on_pending_timer(self):
+        self._pending_timer = None
+        self._maybe_play_pending_ai()
+
+    def _flash_square(self, r, c, ms=340):
+        self.flash = {'square': (r, c), 't0': time.perf_counter(), 'ms': ms}
+        self._schedule_frame()
+
     # ==================================================================
     # 鼠标交互
     # ==================================================================
     def _can_human_move(self):
-        return (not self.game.result()) and (self.game.turn in self.human_sides) and not self.ai_thinking
+        return ((not self.game.result()) and (self.game.turn in self.human_sides)
+                and not self.ai_thinking and self.effect is None)
 
     def _on_motion(self, event):
         sq = self._pixel_to_square(event.x, event.y)
@@ -418,10 +703,15 @@ class XiangqiApp:
         self.legal_targets = {}
 
     def _on_click(self, event):
+        if self.coach_busy and not self.llm_waiting:
+            return  # 本地教练正在计算（棋局快照已固定），此时不接受棋盘操作
         sq = self._pixel_to_square(event.x, event.y)
+        if self.effect is not None:
+            return  # 落子动画播放中，忽略点击
         if sq is None:
-            self._clear_selection()
-            self._redraw()
+            if self.selected is not None:
+                self._clear_selection()
+                self._redraw()
             return
         if self.game.result():
             self.chat('sys', '棋局已经结束啦，点“新局”再来一盘，或者回复“悔棋”复盘。')
@@ -440,14 +730,22 @@ class XiangqiApp:
             return
         p = self.game.board[r * 9 + c]
         side = self.game.turn
-        if p != '.' and ((p.isupper() and side == RED) or (p.islower() and side == BLACK)):
+        own = p != '.' and ((p.isupper() and side == RED) or (p.islower() and side == BLACK))
+        if own:
             self.selected = (r, c)
             self.legal_targets = {}
             for mv in self.game.legal_moves():
                 if mv[0] == r and mv[1] == c:
                     self.legal_targets[(mv[2], mv[3])] = mv
-        else:
-            self._clear_selection()
+            self._redraw()
+            return
+        # 无效点击：已有选中棋子时点了走不到的位置，或者点了对方棋子 → 红圈提示
+        had_selection = self.selected is not None
+        self._clear_selection()
+        if had_selection or p != '.':
+            self._flash_square(r, c)
+            if had_selection:
+                self.sound.play('invalid')
         self._redraw()
 
     # ==================================================================
@@ -463,38 +761,69 @@ class XiangqiApp:
             return
         if mv not in game.legal_moves():
             return
+        self._cancel_animations()  # 清掉可能残留的提示圈/等待中的旧任务
         side = game.turn
+        fr, fc, tr, tc = mv
+        piece = game.board[fr * 9 + fc]
+        captured = game.board[tr * 9 + tc]
         nota = move_to_notation(game.board, mv, side)
         game.make_move(mv)
         self.version += 1
         self._clear_selection()
         self.hint = None
+        self.banner = None
         self.coach.on_position_changed()
+
+        # 安排落子/吃子动画（棋局逻辑已经更新，画面随后 ~0.3 秒内播完）
+        slide_ms = self.pace_params['slide']
+        settle_ms = self.pace_params['settle']
+        self.effect = {
+            'mv': mv, 'piece': piece, 'captured': captured, 'side': side, 'source': source,
+            't0': time.perf_counter(), 'slide_ms': slide_ms, 'settle_ms': settle_ms,
+            'total_ms': slide_ms + settle_ms,
+        }
+        # 立即的音效反馈：普通落子"嗒"，吃子"咔嚓"
+        self.sound.play('capture' if captured != '.' else 'move')
         self._redraw()
+        self._schedule_frame()
+
+        # 聊天区同步记录（吃子时写清楚吃掉了什么）
+        cap_note = f'（吃掉{DISPLAY[captured]}）' if captured != '.' else ''
         if source == 'human':
             if self.mode_key == 'pvp':
-                self.chat('you', f'{side_name(side)}走：{nota}', raw=True)
+                self.chat('you', f'{side_name(side)}走：{nota}{cap_note}', raw=True)
             else:
-                self.chat('you', f'你走：{nota}', raw=True)
+                self.chat('you', f'你走：{nota}{cap_note}', raw=True)
         else:
-            self.chat('coach', f'电脑走：{nota}', raw=True)
+            self.chat('coach', f'电脑走：{nota}{cap_note}', raw=True)
+
         result = game.result()
         if result:
-            self._announce_result(result)
-        elif self._is_ai_turn():
-            self._start_ai()
+            self.pending_result = result  # 等动画播完再宣布胜负
+        # 电脑的搜索等这步动画播完再开始（见 _on_effect_done）：
+        # 动画期间没有别的 CPU 线程抢 GIL，画面才顺滑；同时保证用户走完能先看清局面。
         self._update_status()
 
     def _announce_result(self, result):
         winner = result['winner']
+        reason = result['reason']
         if winner is None:
+            self.banner = {'title': '和棋', 'sub': reason}
+            self.sound.play('draw')
             self.chat('warn', f'棋局结束：{result["text"]}。点“新局”可以再来一盘。')
         elif self.mode_key == 'pvp':
+            self.banner = {'title': f'{side_name(winner)}胜！', 'sub': reason}
+            self.sound.play('win')
             self.chat('warn', f'棋局结束：{result["text"]}。点“新局”可以再来一盘。')
         elif winner in self.human_sides:
+            self.banner = {'title': '恭喜你赢了！', 'sub': f'{result["text"]}'}
+            self.sound.play('win')
             self.chat('coach', f'🎉 棋局结束：{result["text"]}——恭喜你赢了！点“新局”再来一盘，或者回复“悔棋”复盘。')
         else:
+            self.banner = {'title': '电脑获胜', 'sub': f'{result["text"]}'}
+            self.sound.play('lose')
             self.chat('coach', f'棋局结束：{result["text"]}。这局电脑赢了，别灰心！可以点“新局”再来，或者回复“悔棋”看看哪里能改进。')
+        self._redraw()
 
     def _start_ai(self):
         if not self._is_ai_turn() or self.ai_thinking:
@@ -506,6 +835,9 @@ class XiangqiApp:
         level = self.level
         max_depth, tl = LEVEL_PARAMS[level]
         self.ai_thinking = True
+        self.ai_start_time = time.perf_counter()  # 用于“最短思考/展示时间”
+        self.pending_ai = None
+        self._cancel_pending_timer()
         self._update_status()
 
         def work():
@@ -535,6 +867,8 @@ class XiangqiApp:
                 game.undo()
         self.version += 1
         self.ai_thinking = False
+        self._cancel_animations()
+        self.banner = None
         self._clear_selection()
         self.hint = None
         self.coach.on_position_changed()
@@ -550,6 +884,8 @@ class XiangqiApp:
         self.game = Game()
         self.version += 1
         self.ai_thinking = False
+        self._cancel_animations()
+        self.banner = None
         self._clear_selection()
         self.hint = None
         if hasattr(self, 'coach'):
@@ -586,6 +922,7 @@ class XiangqiApp:
             return
         self.chat('you', text)
         self.coach_busy = True
+        self.llm_waiting = False
         self._set_input_enabled(False)
         self._update_status()
         ver = self.version
@@ -604,6 +941,9 @@ class XiangqiApp:
         name = action[0]
         if name == 'play':
             mv = action[1]
+            if self.effect is not None:
+                self._cancel_animations()
+                self._redraw()
             if self.game.result() or not self._can_human_move():
                 self.chat('sys', '现在不能走这步（轮到电脑或棋局已结束）。')
                 return
@@ -633,12 +973,14 @@ class XiangqiApp:
         if kind == 'reply':
             _, ver, reply = msg
             self.coach_busy = False
+            self.llm_waiting = False
             self._set_input_enabled(True)
             if ver != self.version:
                 if reply.text:
                     self.chat('coach', reply.text)
                 self.chat('sys', '（提示：棋盘已经变化，上面这条分析是针对之前局面的，仅供参考。）')
                 self.coach.on_position_changed()
+                self._maybe_play_pending_ai()
                 self._update_status()
                 return
             self.hint = (reply.highlight, reply.kind or 'hint') if reply.highlight else None
@@ -647,14 +989,20 @@ class XiangqiApp:
             if reply.action:
                 self._run_action(reply.action)
             self._redraw()
+            self._maybe_play_pending_ai()
             self._update_status()
         elif kind == 'ai':
             _, ver, mv = msg
             if ver != self.version:
                 return  # 过期结果（已悔棋/新局/换模式），丢弃
-            self.ai_thinking = False
-            if self._is_ai_turn() and mv is not None:
-                self._do_move(mv, source='ai')
+            if not self._is_ai_turn() or mv is None:
+                self.ai_thinking = False
+                self._update_status()
+                return
+            # 不立刻落子：至少等够“最短思考时间”，并且等当前动画播完
+            ready_at = self.ai_start_time + self.pace_params['ai_min'] / 1000.0
+            self.pending_ai = {'ver': ver, 'mv': mv, 'ready_at': ready_at}
+            self._maybe_play_pending_ai()
             self._update_status()
         elif kind == 'ai_error':
             _, ver, err = msg
@@ -665,7 +1013,10 @@ class XiangqiApp:
             self._update_status()
         elif kind == 'status':
             if self.coach_busy:
+                self.llm_waiting = bool(msg[1])
                 self._update_status(extra=msg[1])
+                if self.llm_waiting and self.pending_ai is not None:
+                    self._maybe_play_pending_ai()  # 等 AI 接口期间不耽误电脑走棋
 
     # ==================================================================
     # 顶部按钮与设置
@@ -685,6 +1036,25 @@ class XiangqiApp:
     def _on_level_change(self, event=None):
         self.level = self.level_var.get()
         self.chat('sys', f'电脑难度已设为“{self.level}”。')
+
+    def _on_pace_change(self, event=None):
+        opt = self.pace_var.get()
+        if opt not in PACE_PARAMS:
+            return
+        self.pace = opt
+        self.pace_params = dict(PACE_PARAMS[opt])
+        self.chat('sys', f'节奏已设为“{opt}”：动画时长和电脑最短思考时间一起调整（只影响观感，不影响棋力）。')
+
+    def _on_sound_toggle(self):
+        want = bool(self.sound_var.get())
+        if want and not sound_mod.AVAILABLE:
+            self.sound.enabled = False
+            self.sound_var.set(False)
+            self.chat('sys', '当前系统不支持播放提示音，音效保持关闭。')
+            return
+        self.sound.enabled = want
+        if want:
+            self.sound.play('move')
 
     def _copy_position(self):
         try:
@@ -764,6 +1134,11 @@ class XiangqiApp:
         win.focus_set()
 
     def _on_close(self):
+        self._cancel_animations()
+        try:
+            self.sound.stop()
+        except Exception:
+            pass
         self.root.destroy()
 
 
