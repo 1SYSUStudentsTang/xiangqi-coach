@@ -24,41 +24,53 @@ if BASE_DIR not in sys.path:
 
 import rules
 import engine
+import ai_engine
 import llm as llm_mod
 import sound as sound_mod
 from game import Game
 from coach import Coach, Reply
 from rules import RED, BLACK, DISPLAY, other, side_name, move_to_notation
+from board_layout import BoardLayout, PIECE_SIZES
+from eval_display import EvalBar, EvalDisplay
 
 CONFIG_PATH = os.path.join(BASE_DIR, 'config.json')
 
 # ---------------- 配色与尺寸 ----------------
-C_BG_DARK = '#241E18'
-C_FRAME = '#33291F'
-C_BOARD = '#EACB93'
-C_BOARD_BORDER = '#7A5630'
-C_LINE = '#6E4B28'
+C_BG_DARK = '#F2F6F1'
+C_FRAME = '#FFFFFF'
+C_BOARD = '#F1D6A0'
+C_BOARD_BORDER = '#9B7B55'
+C_LINE = '#8B6C49'
 C_PIECE_FACE = '#FAF1DC'
 C_RED = '#B02A1E'
 C_BLACK = '#20242B'
-C_SELECT = '#E67E22'
-C_TARGET = '#2E7D32'
-C_CAPTURE = '#C0392B'
-C_HINT = '#1565C0'
-C_PROPOSAL = '#D35400'
-C_PANEL = '#FBF6EC'
-C_TEXT = '#2B2620'
+C_SELECT = '#2F8F78'
+C_TARGET = '#2E8B6E'
+C_CAPTURE = '#C84B3D'
+C_HINT = '#267A67'
+C_PROPOSAL = '#D9772F'
+C_PANEL = '#FFFFFF'
+C_TEXT = '#263B34'
+C_ACCENT = '#2F7D6A'
+C_ACCENT_HOVER = '#3B917B'
+C_ACCENT_PRESSED = '#256A5A'
+C_BORDER = '#C8DDD5'
+C_MUTED = '#6E8178'
+C_SOFT = '#E8F3EE'
+C_HEADER = '#2F6F61'
+C_HEADER_TEXT = '#F8FCFA'
+C_HEADER_MUTED = '#D8ECE4'
+C_INPUT_BG = '#FCFEFC'
 
 MARGIN_X = 46
 MARGIN_Y = 38
 CELL = 58
-R_PIECE = 25
 
-MODE_OPTIONS = ['我执红 vs 电脑', '我执黑 vs 电脑', '双人对弈']
+MODE_OPTIONS = ['我执红 vs 电脑', '我执黑 vs 电脑', '两边由我接手']
 MODE_KEYS = {
     '我执红 vs 电脑': ('red_ai', {RED}),
     '我执黑 vs 电脑': ('black_ai', {BLACK}),
-    '双人对弈': ('pvp', {RED, BLACK}),
+    '两边由我接手': ('pvp', {RED, BLACK}),
 }
 LEVEL_OPTIONS = ['入门', '普通', '较强']
 LEVEL_PARAMS = {'入门': (2, 0.3), '普通': (4, 1.2), '较强': (6, 2.6)}
@@ -90,6 +102,27 @@ def _blend(c1, c2, t):
     a = (int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16))
     b = (int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16))
     return '#%02X%02X%02X' % tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+class PieceImages:
+    """按棋子与显示尺寸缓存透明 PNG，供对弈和课堂共用。"""
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple[str, int], tk.PhotoImage] = {}
+
+    def get(self, piece: str, diameter: int) -> tk.PhotoImage:
+        size = min(PIECE_SIZES, key=lambda value: abs(value - diameter))
+        key = (piece, size)
+        if key not in self._cache:
+            name = {
+                'K': 'king', 'A': 'advisor', 'B': 'bishop', 'N': 'knight',
+                'R': 'rook', 'C': 'cannon', 'P': 'pawn',
+            }[piece.upper()]
+            side = 'red' if piece.isupper() else 'black'
+            resource_root = getattr(sys, '_MEIPASS', BASE_DIR)
+            path = os.path.join(resource_root, 'assets', 'pieces', f'{side}_{name}_{size}.png')
+            self._cache[key] = tk.PhotoImage(file=path)
+        return self._cache[key]
 
 
 class XiangqiApp:
@@ -131,6 +164,7 @@ class XiangqiApp:
         self._warned_keys = set()     # 已提醒过长将风险的“局面+方”
         self.lesson_view = None        # 棋谱学堂视图（首次进入时创建）
         self.current_view = None
+        self.piece_images = PieceImages()
 
         self._setup_style()
         self._build_ui()
@@ -157,60 +191,77 @@ class XiangqiApp:
             style.theme_use('clam')
         except Exception:
             pass
-        style.configure('TButton', font=(self.ui_font, 9), padding=(6, 4))
-        style.map('TButton', foreground=[('disabled', '#AAA196')])
-        style.configure('TCombobox', font=(self.ui_font, 9), padding=(4, 2))
+        style.configure('TButton', font=(self.ui_font, 9), padding=(7, 5),
+                        background='#F7FBF9', foreground='#2B4A40',
+                        bordercolor=C_BORDER, focuscolor=C_ACCENT)
+        style.map('TButton',
+                  background=[('pressed', '#C4DED4'), ('active', '#D7EAE3')],
+                  foreground=[('disabled', '#A7B4AE'), ('active', '#1E4D40')])
+        style.configure('TCombobox', font=(self.ui_font, 9), padding=(4, 2),
+                        fieldbackground=C_INPUT_BG, background=C_SOFT,
+                        foreground=C_TEXT, arrowcolor=C_ACCENT)
+        style.map('TCombobox', fieldbackground=[('readonly', C_INPUT_BG)],
+                  selectbackground=[('readonly', C_SOFT)],
+                  selectforeground=[('readonly', C_TEXT)])
+        style.configure('Home.TButton', font=(self.ui_font, 19, 'bold'), padding=(16, 12),
+                        background=C_ACCENT, foreground='#FFFFFF',
+                        bordercolor=C_ACCENT, focuscolor='#F4FBF8')
+        style.map('Home.TButton',
+                  background=[('pressed', C_ACCENT_PRESSED), ('active', C_ACCENT_HOVER)],
+                  foreground=[('pressed', '#FFFFFF'), ('active', '#FFFFFF')])
         style.configure('Vertical.TScrollbar', arrowsize=12)
 
     def _build_ui(self):
         self.game_view = main = tk.Frame(self.root, bg=C_BG_DARK)
-        main.columnconfigure(0, weight=0)
+        main.columnconfigure(0, weight=1)
         main.columnconfigure(1, weight=1)
         main.rowconfigure(0, weight=1)
 
         # ---------------- 左侧棋盘 ----------------
-        left = tk.Frame(main, bg=C_FRAME, highlightbackground='#5A4632', highlightthickness=1)
-        left.grid(row=0, column=0, sticky='nsw', padx=(0, 10))
+        left = tk.Frame(main, bg=C_FRAME, highlightbackground=C_BORDER, highlightthickness=1)
+        left.grid(row=0, column=0, sticky='nsew', padx=(0, 10))
         cw = MARGIN_X * 2 + 8 * CELL
         ch = MARGIN_Y * 2 + 9 * CELL
+        self.layout = BoardLayout(cw, ch)
         self.canvas = tk.Canvas(left, width=cw, height=ch, bg=C_BOARD,
                                 highlightthickness=0, cursor='arrow')
-        self.canvas.pack(padx=10, pady=10)
+        self.canvas.pack(fill='both', expand=True, padx=10, pady=10)
+        self.canvas.bind('<Configure>', self._on_canvas_configure)
         self.canvas.bind('<Button-1>', self._on_click)
         self.canvas.bind('<Motion>', self._on_motion)
 
         # ---------------- 右侧面板 ----------------
-        right = tk.Frame(main, bg=C_PANEL, highlightbackground='#5A4632', highlightthickness=1)
+        right = tk.Frame(main, bg=C_PANEL, highlightbackground=C_BORDER, highlightthickness=1)
         right.grid(row=0, column=1, sticky='nsew')
         right.columnconfigure(0, weight=1)
-        right.rowconfigure(3, weight=1)
+        right.rowconfigure(4, weight=1)
 
         # 状态栏
-        head = tk.Frame(right, bg='#3E3125')
+        head = tk.Frame(right, bg=C_HEADER)
         head.grid(row=0, column=0, sticky='ew')
         self.turn_label = tk.Label(head, text='', font=(self.ui_font, 12, 'bold'),
-                                   bg='#3E3125', fg='#F7E7C6', anchor='w', padx=12, pady=8)
+                                   bg=C_HEADER, fg=C_HEADER_TEXT, anchor='w', padx=12, pady=8)
         self.turn_label.pack(side='left', fill='x', expand=True)
         self.engine_label = tk.Label(head, text='', font=(self.ui_font, 8),
-                                     bg='#3E3125', fg='#C9B79A', padx=10)
+                                     bg=C_HEADER, fg=C_HEADER_MUTED, padx=10)
         self.engine_label.pack(side='right')
 
         # 控制栏（第一行：模式 / 难度 / 节奏）
         ctrl = tk.Frame(right, bg=C_PANEL)
         ctrl.grid(row=1, column=0, sticky='ew', padx=10, pady=(8, 2))
-        tk.Label(ctrl, text='模式', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
+        tk.Label(ctrl, text='模式', font=(self.ui_font, 9), bg=C_PANEL, fg=C_MUTED).pack(side='left')
         self.mode_var = tk.StringVar(value=MODE_OPTIONS[0])
         self.mode_box = ttk.Combobox(ctrl, textvariable=self.mode_var, values=MODE_OPTIONS,
                                      state='readonly', width=13, font=(self.ui_font, 9))
         self.mode_box.pack(side='left', padx=(4, 8))
         self.mode_box.bind('<<ComboboxSelected>>', self._on_mode_change)
-        tk.Label(ctrl, text='难度', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
+        tk.Label(ctrl, text='难度', font=(self.ui_font, 9), bg=C_PANEL, fg=C_MUTED).pack(side='left')
         self.level_var = tk.StringVar(value=self.level)
         self.level_box = ttk.Combobox(ctrl, textvariable=self.level_var, values=LEVEL_OPTIONS,
                                       state='readonly', width=4, font=(self.ui_font, 9))
         self.level_box.pack(side='left', padx=(4, 8))
         self.level_box.bind('<<ComboboxSelected>>', self._on_level_change)
-        tk.Label(ctrl, text='节奏', font=(self.ui_font, 9), bg=C_PANEL, fg='#6B5B45').pack(side='left')
+        tk.Label(ctrl, text='节奏', font=(self.ui_font, 9), bg=C_PANEL, fg=C_MUTED).pack(side='left')
         self.pace_var = tk.StringVar(value=self.pace)
         self.pace_box = ttk.Combobox(ctrl, textvariable=self.pace_var, values=PACE_OPTIONS,
                                      state='readonly', width=4, font=(self.ui_font, 9))
@@ -223,38 +274,42 @@ class XiangqiApp:
         ttk.Button(actions, text='首页', command=self._show_home, width=4).pack(side='left', padx=1)
         ttk.Button(actions, text='新局', command=self._on_new_click, width=5).pack(side='left', padx=1)
         ttk.Button(actions, text='悔棋', command=lambda: self._do_undo(True), width=5).pack(side='left', padx=1)
+        ttk.Button(actions, text='摆棋', command=self._open_board_setup, width=5).pack(side='left', padx=1)
         self.sound_var = tk.BooleanVar(value=bool(self.sound.enabled))
         self.sound_chk = tk.Checkbutton(actions, text='音效', variable=self.sound_var,
                                         command=self._on_sound_toggle, font=(self.ui_font, 9),
-                                        bg=C_PANEL, fg='#4A3F32', activebackground=C_PANEL,
-                                        activeforeground='#4A3F32', selectcolor='#FFFDF8',
+                                        bg=C_PANEL, fg='#4D625A', activebackground=C_PANEL,
+                                        activeforeground='#2F5A4C', selectcolor='#F2FAF6',
                                         highlightthickness=0, bd=0, padx=2, cursor='hand2')
         self.sound_chk.pack(side='left', padx=(5, 2))
         ttk.Button(actions, text='求和', command=self._on_draw_offer, width=4).pack(side='left', padx=1)
         ttk.Button(actions, text='认输', command=self._on_resign, width=4).pack(side='left', padx=1)
-        ttk.Button(actions, text='AI设置', command=self._open_settings, width=7).pack(side='right', padx=1)
+
+        self.eval_bar = EvalBar(right, self.ui_font, bg=C_PANEL)
+        self.eval_bar.grid(row=3, column=0, sticky='w', padx=10, pady=(4, 2))
+        self.eval_display = EvalDisplay(self.eval_bar, self.root)
 
         # 聊天区
         chat_wrap = tk.Frame(right, bg=C_PANEL)
-        chat_wrap.grid(row=3, column=0, sticky='nsew', padx=10, pady=(6, 2))
+        chat_wrap.grid(row=4, column=0, sticky='nsew', padx=10, pady=(6, 2))
         chat_wrap.rowconfigure(0, weight=1)
         chat_wrap.columnconfigure(0, weight=1)
-        self.chat_text = tk.Text(chat_wrap, wrap='word', font=(self.ui_font, 10), bg='#FFFDF8',
+        self.chat_text = tk.Text(chat_wrap, wrap='word', font=(self.ui_font, 10), bg=C_INPUT_BG,
                                  fg=C_TEXT, relief='flat', padx=10, pady=8, spacing1=1, spacing3=3,
-                                 highlightthickness=1, highlightbackground='#D8CBB4',
+                                 width=20, highlightthickness=1, highlightbackground=C_BORDER,
                                  state='disabled', cursor='arrow')
         self.chat_text.grid(row=0, column=0, sticky='nsew')
         sb = ttk.Scrollbar(chat_wrap, orient='vertical', command=self.chat_text.yview)
         sb.grid(row=0, column=1, sticky='ns')
         self.chat_text.configure(yscrollcommand=sb.set)
-        self.chat_text.tag_configure('you', foreground='#1565C0', font=(self.ui_font, 10, 'bold'))
-        self.chat_text.tag_configure('coach', foreground='#2B2620', font=(self.ui_font, 10))
-        self.chat_text.tag_configure('sys', foreground='#8A7B66', font=(self.ui_font, 9))
-        self.chat_text.tag_configure('warn', foreground='#B02A1E', font=(self.ui_font, 10, 'bold'))
+        self.chat_text.tag_configure('you', foreground='#1F6B80', font=(self.ui_font, 10, 'bold'))
+        self.chat_text.tag_configure('coach', foreground=C_TEXT, font=(self.ui_font, 10))
+        self.chat_text.tag_configure('sys', foreground=C_MUTED, font=(self.ui_font, 9))
+        self.chat_text.tag_configure('warn', foreground='#B23A32', font=(self.ui_font, 10, 'bold'))
 
         # 快捷按钮
         quick = tk.Frame(right, bg=C_PANEL)
-        quick.grid(row=4, column=0, sticky='ew', padx=10, pady=(4, 2))
+        quick.grid(row=5, column=0, sticky='ew', padx=10, pady=(4, 2))
         quick_buttons = [
             ('提示一步', lambda: self._send_text('提示')),
             ('分析局面', lambda: self._send_text('分析局面')),
@@ -267,17 +322,17 @@ class XiangqiApp:
 
         # 输入区
         inp = tk.Frame(right, bg=C_PANEL)
-        inp.grid(row=5, column=0, sticky='ew', padx=10, pady=(4, 10))
+        inp.grid(row=6, column=0, sticky='ew', padx=10, pady=(4, 10))
         inp.columnconfigure(0, weight=1)
         self.entry = tk.Entry(inp, font=(self.ui_font, 11), relief='flat', bg='#FFFFFF',
-                              highlightthickness=1, highlightbackground='#C9BBA3',
-                              highlightcolor='#8A6D4B')
+                              highlightthickness=1, highlightbackground=C_BORDER,
+                              highlightcolor=C_ACCENT)
         self.entry.grid(row=0, column=0, sticky='ew', ipady=6, padx=(0, 6))
         self.entry.bind('<Return>', lambda e: self._on_send())
         self.send_btn = ttk.Button(inp, text='发送', command=self._on_send, width=6)
         self.send_btn.grid(row=0, column=1)
-        tip = tk.Label(inp, text='可以这样说：炮二平五好不好 · 该我走什么 · 走 · 听你的 · 悔棋',
-                       font=(self.ui_font, 8), bg=C_PANEL, fg='#94846E', anchor='w')
+        tip = tk.Label(inp, text='直接点棋子走棋，或输入“炮二平五”“提示”“局势”',
+                       font=(self.ui_font, 8), bg=C_PANEL, fg=C_MUTED, anchor='w')
         tip.grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
 
         self._build_home()
@@ -287,74 +342,66 @@ class XiangqiApp:
     # ==================================================================
     def _build_home(self):
         self.home_view = tk.Frame(self.root, bg=C_BG_DARK)
+        bg = tk.Canvas(self.home_view, bg=C_BG_DARK, highlightthickness=0, bd=0)
+        bg.pack(fill='both', expand=True)
+        self._home_bg = bg
+        bg.bind('<Configure>', self._draw_home_decor)
         wrap = tk.Frame(self.home_view, bg=C_BG_DARK)
-        wrap.place(relx=0.5, rely=0.47, anchor='center')
-        tk.Label(wrap, text='中国象棋 · AI 陪练', font=(self.piece_font, 34, 'bold'),
-                 bg=C_BG_DARK, fg='#F7E7C6').pack()
-        tk.Label(wrap, text='学棋谱  ·  人机对战  ·  边下边问', font=(self.ui_font, 12),
-                 bg=C_BG_DARK, fg='#C9B79A').pack(pady=(6, 26))
-        cards = tk.Frame(wrap, bg=C_BG_DARK)
-        cards.pack()
-        self._make_home_card(
-            cards, '谱', '学棋谱',
-            ['20 课：古谱 + 冷门奇兵（铁滑车·敢死炮等）',
-             '开局棋理 · 冷门奇兵 · 基本杀法 · 古谱残局',
-             '主线 + 变式 + 逐步讲解，边看边学棋理'],
-            '进入棋谱学堂', self._open_lessons)
-        self._make_home_card(
-            cards, '弈', '人机对战',
-            ['和电脑下棋，随时问教练“该我走什么”',
-             '落子前先问：“炮二平五行不行？”',
-             '可切换执红 / 执黑 / 双人对弈、难度与节奏'],
-            '开始对弈', self._enter_play_from_home, left_gap=28)
-        tk.Label(wrap, text='点击卡片进入 · 对局和课堂中随时可以点“首页 / 返回首页”回来',
-                 font=(self.ui_font, 9), bg=C_BG_DARK, fg='#B7A58C').pack(pady=(22, 0))
+        wrap.place(relx=0.5, rely=0.46, anchor='center')
+        emblem = tk.Canvas(wrap, width=92, height=92, bg=C_BG_DARK, highlightthickness=0, bd=0)
+        emblem.pack(pady=(0, 6))
+        self._draw_home_emblem(emblem)
+        tk.Label(wrap, text='中国象棋', font=(self.piece_font, 34, 'bold'),
+                 bg=C_BG_DARK, fg='#263F37').pack()
+        entries = tk.Frame(wrap, bg=C_BG_DARK)
+        entries.pack(pady=(28, 0))
+        ttk.Button(entries, text='学棋谱', command=self._open_lessons,
+                   style='Home.TButton', width=14).pack(side='left')
+        ttk.Button(entries, text='人机对战', command=self._enter_play_from_home,
+                   style='Home.TButton', width=14).pack(side='left', padx=(24, 0))
+        sep = tk.Canvas(wrap, width=200, height=16, bg=C_BG_DARK, highlightthickness=0, bd=0)
+        sep.pack(pady=(26, 0))
+        sep.create_line(16, 8, 82, 8, fill='#C4DDD4')
+        sep.create_line(118, 8, 184, 8, fill='#C4DDD4')
+        sep.create_oval(84, 6, 88, 10, fill='#9AC2B3', outline='')
+        sep.create_oval(112, 6, 116, 10, fill='#9AC2B3', outline='')
+        sep.create_oval(94, 4, 106, 16, fill='#D9A28D', outline='')
+        ttk.Button(self.home_view, text='AI设置', command=self._open_settings, width=8).place(
+            relx=0.98, rely=0.97, anchor='se')
 
-    def _make_home_card(self, parent, glyph, title, desc_lines, action_text, command, left_gap=0):
-        border = '#6B5440'
-        hover = '#C9A45C'
-        normal_bg = '#2E251C'
-        hover_bg = '#3A2F23'
-        card = tk.Frame(parent, bg=normal_bg, highlightbackground=border, highlightthickness=2,
-                        width=366, height=292)
-        card.pack(side='left', padx=(left_gap, 0))
-        card.pack_propagate(False)
-        inner = tk.Frame(card, bg=normal_bg)
-        inner.place(relx=0.5, rely=0.5, anchor='center')
-        glyph_lbl = tk.Label(inner, text=glyph, font=(self.piece_font, 44, 'bold'),
-                             bg=normal_bg, fg='#E3B566')
-        glyph_lbl.pack()
-        title_lbl = tk.Label(inner, text=title, font=(self.ui_font, 19, 'bold'),
-                             bg=normal_bg, fg='#FFF3DC')
-        title_lbl.pack(pady=(2, 8))
-        desc_lbls = []
-        for line in desc_lines:
-            lbl = tk.Label(inner, text=line, font=(self.ui_font, 9), bg=normal_bg, fg='#E6D6BC')
-            lbl.pack(pady=1)
-            desc_lbls.append(lbl)
-        action = tk.Label(inner, text=action_text + '  ›', font=(self.ui_font, 11, 'bold'),
-                          bg=normal_bg, fg='#E3B566')
-        action.pack(pady=(14, 0))
-        widgets = [card, inner, glyph_lbl, title_lbl, action] + desc_lbls
+    @staticmethod
+    def _draw_home_emblem(cv):
+        """首页徽记：淡青圆章里的一角象棋棋盘与两枚棋子。"""
+        cv.create_oval(4, 4, 88, 88, fill='#E2F0EA', outline='#BDD9CF', width=2)
+        cv.create_oval(12, 12, 80, 80, outline='#CFE4DC', width=1)
+        x0, y0, step = 29, 29, 9
+        for i in range(5):
+            cv.create_line(x0, y0 + i * step, x0 + 4 * step, y0 + i * step, fill='#7FAFA0', width=1)
+            cv.create_line(x0 + i * step, y0, x0 + i * step, y0 + 4 * step, fill='#7FAFA0', width=1)
+        cv.create_line(x0 + step, y0 + step, x0 + 3 * step, y0 + 3 * step, fill='#9AC2B3', width=1)
+        cv.create_line(x0 + 3 * step, y0 + step, x0 + step, y0 + 3 * step, fill='#9AC2B3', width=1)
+        cv.create_oval(41, 29, 51, 39, fill='#33403D', outline='#FFFFFF', width=1)
+        cv.create_oval(42, 43, 54, 55, fill='#B23A32', outline='#FFFFFF', width=1)
 
-        def on_enter(_e=None):
-            for w in widgets:
-                w.configure(bg=hover_bg)
-            card.configure(highlightbackground=hover)
-            action.configure(fg='#FFD27D')
-
-        def on_leave(_e=None):
-            for w in widgets:
-                w.configure(bg=normal_bg)
-            card.configure(highlightbackground=border)
-            action.configure(fg='#E3B566')
-
-        for w in widgets:
-            w.configure(cursor='hand2')
-            w.bind('<Button-1>', lambda _e: command())
-            w.bind('<Enter>', on_enter)
-            w.bind('<Leave>', on_leave)
-        return card
+    def _draw_home_decor(self, event):
+        cv = self._home_bg
+        w, h = event.width, event.height
+        if w < 200 or h < 200:
+            return
+        cv.delete('all')
+        cv.create_oval(w - 180, -120, w + 180, 240, outline='#DCEBE5', width=2)
+        cv.create_oval(w - 116, -56, w + 116, 176, outline='#E4F0EC', width=2)
+        cv.create_oval(-160, h - 240, 200, h + 120, outline='#DCEBE5', width=2)
+        cv.create_oval(-96, h - 176, 136, h + 56, outline='#E4F0EC', width=2)
+        for ox, oy in ((66, 64), (w - 154, h - 154)):
+            for i in range(5):
+                cv.create_line(ox, oy + i * 18, ox + 72, oy + i * 18, fill='#D8E9E2', width=1)
+                cv.create_line(ox + i * 18, oy, ox + i * 18, oy + 72, fill='#D8E9E2', width=1)
+            cv.create_line(ox + 18, oy + 18, ox + 54, oy + 54, fill='#D8E9E2', width=1)
+            cv.create_line(ox + 54, oy + 18, ox + 18, oy + 54, fill='#D8E9E2', width=1)
+            cv.create_oval(ox + 30, oy + 30, ox + 42, oy + 42, outline='#C9DFD7', width=1)
+        cv.create_oval(w - 230, 104, w - 222, 112, fill='#C9DFD7', outline='')
+        cv.create_oval(120, h - 118, 128, h - 110, fill='#DDB8A3', outline='')
 
     def _show_view(self, name):
         """切换主窗口视图：home（首页）/ game（对弈）/ lesson（棋谱学堂）。"""
@@ -383,12 +430,7 @@ class XiangqiApp:
         self._show_view('home')
 
     def _enter_play_from_home(self):
-        """首页点“人机对战”：进入对弈界面（进行中的对局继续；已结束或双人模式则开新局）。"""
-        if self.mode_key == 'pvp':
-            self.mode_var.set(MODE_OPTIONS[0])
-            self.mode_key, hs = MODE_KEYS[MODE_OPTIONS[0]]
-            self.human_sides = set(hs)
-            self.coach.human_sides = set(hs)
+        """首页点“人机对战”：进入对弈界面（进行中的对局继续；已结束则开新局）。"""
         self._show_view('game')
         if self.game.result() is not None:
             self._new_game(silent=False)
@@ -411,12 +453,8 @@ class XiangqiApp:
     def _welcome(self):
         self.chat('coach',
                   '你好！我是你的中国象棋陪练。\n'
-                  '• 默认你执红、对手是电脑，直接点棋子走棋就行；\n'
-                  '• 走之前可以先问我：“炮二平五行不行？”我会告诉你这步好不好、更好的走法是什么；\n'
-                  '• 不知道走什么就问我：“该我走什么”；\n'
-                  '• 回复“走”按刚才说好的那步落子，“听你的”让我替你选，“换一个”换方案，“悔棋”“重来”随时可用；\n'
-                  '• 也可以问“现在局势怎么样”“对方有什么威胁”，或者直接点左边的棋子和右边按钮；点“首页”可回到主菜单选“学棋谱 / 人机对战”；\n'
-                  '• 落子有滑行动画、吃子特效和音效，电脑落子前会先停一下让你看清；觉得太快或太慢，可以在上面调“节奏”（快 / 标准 / 慢），音效可随时勾选开关。')
+                  '直接点棋盘走子，或输入着法让我分析；不知道走什么就问“该我走什么”。\n'
+                  '也可以问“局势怎么样”“对方有什么威胁”，或点“学棋谱”进入课程。')
 
     def _set_input_enabled(self, enabled):
         state = 'normal' if enabled else 'disabled'
@@ -429,9 +467,9 @@ class XiangqiApp:
         game = self.game
         res = game.result()
         if res:
-            self.turn_label.configure(text=f'● 对局结束：{res["text"]}', fg='#F7E7C6')
+            self.turn_label.configure(text=f'● 对局结束：{res["text"]}', fg=C_HEADER_TEXT)
         elif self.ai_thinking:
-            self.turn_label.configure(text=f'● {side_name(game.turn)}（电脑）思考中…', fg='#FFD54F')
+            self.turn_label.configure(text=f'● {side_name(game.turn)}（电脑）思考中…', fg='#FFE29A')
         elif self.effect is not None:
             eff = self.effect
             if eff['source'] == 'ai':
@@ -440,7 +478,7 @@ class XiangqiApp:
                 who = side_name(eff['side'])
             else:
                 who = '你'
-            self.turn_label.configure(text=f'● {who}落子中…', fg='#F7E7C6')
+            self.turn_label.configure(text=f'● {who}落子中…', fg=C_HEADER_TEXT)
         else:
             side = game.turn
             if self.mode_key == 'pvp':
@@ -449,65 +487,79 @@ class XiangqiApp:
                 who = '（轮到你）'
             else:
                 who = '（电脑）'
-            color = '#FF8A80' if side == RED else '#B0BEC5'
+            color = '#FFD6CF' if side == RED else C_HEADER_MUTED
             text = f'● {side_name(side)}走棋{who}'
             if extra:
                 text += f'  ·  {extra}'
             elif self.coach_busy:
                 text += '  ·  思考中…'
             self.turn_label.configure(text=text, fg=color)
-        self.engine_label.configure(text=f'AI问答：{"已开启" if self.llm_client else "本地教练"}')
+        self.engine_label.configure(
+            text=f'引擎：{ai_engine.engine_name()} · AI问答：{"已开启" if self.llm_client else "本地教练"}')
+        if hasattr(self, 'eval_display'):
+            self.eval_display.update(self.game.board, self.game.turn, self.game.result())
 
     # ==================================================================
     # 棋盘绘制
     # ==================================================================
+    def _on_canvas_configure(self, event):
+        if event.width <= 1 or event.height <= 1:
+            return
+        self.layout = BoardLayout(event.width, event.height)
+        if hasattr(self, 'game') and self.current_view == 'game':
+            self._redraw()
+
+    def _board_flipped(self):
+        return self.mode_key == 'black_ai'
+
     def _pt(self, r, c):
-        return MARGIN_X + c * CELL, MARGIN_Y + r * CELL
+        return self.layout.point(r, c, self._board_flipped())
 
     def _pixel_to_square(self, x, y):
-        c = round((x - MARGIN_X) / CELL)
-        r = round((y - MARGIN_Y) / CELL)
-        if 0 <= r < 10 and 0 <= c < 9:
-            cx, cy = self._pt(r, c)
-            if (x - cx) ** 2 + (y - cy) ** 2 <= (CELL * 0.55) ** 2:
-                return (r, c)
-        return None
+        return self.layout.square_at(x, y, self._board_flipped(), tolerance=0.55)
 
     def _draw_board(self, cv):
-        x0, y0 = MARGIN_X, MARGIN_Y
-        x1, y1 = x0 + 8 * CELL, y0 + 9 * CELL
-        cv.create_rectangle(x0 - 24, y0 - 24, x1 + 24, y1 + 24, outline=C_BOARD_BORDER, width=3)
-        cv.create_rectangle(x0 - 16, y0 - 16, x1 + 16, y1 + 16, outline=C_BOARD_BORDER, width=1)
+        L = self.layout
+        x0, y0, cell, s = L.x0, L.y0, L.cell, L.scale
+        x1, y1 = x0 + 8 * cell, y0 + 9 * cell
+        lw1 = max(1, int(round(s)))
+        lw2 = max(2, int(round(2 * s)))
+        border1, border2 = cell * 0.42, cell * 0.27
+        cv.create_rectangle(x0 - border1, y0 - border1, x1 + border1, y1 + border1,
+                            outline=C_BOARD_BORDER, width=max(2, int(round(3 * s))))
+        cv.create_rectangle(x0 - border2, y0 - border2, x1 + border2, y1 + border2,
+                            outline=C_BOARD_BORDER, width=lw1)
         for r in range(10):
-            cv.create_line(x0, y0 + r * CELL, x1, y0 + r * CELL, fill=C_LINE,
-                           width=2 if r in (0, 9) else 1)
+            cv.create_line(x0, y0 + r * cell, x1, y0 + r * cell, fill=C_LINE,
+                           width=lw2 if r in (0, 9) else lw1)
         for c in range(9):
             if c in (0, 8):
-                cv.create_line(x0 + c * CELL, y0, x0 + c * CELL, y1, fill=C_LINE, width=2)
+                cv.create_line(x0 + c * cell, y0, x0 + c * cell, y1, fill=C_LINE, width=lw2)
             else:
-                cv.create_line(x0 + c * CELL, y0, x0 + c * CELL, y0 + 4 * CELL, fill=C_LINE, width=1)
-                cv.create_line(x0 + c * CELL, y0 + 5 * CELL, x0 + c * CELL, y1, fill=C_LINE, width=1)
+                cv.create_line(x0 + c * cell, y0, x0 + c * cell, y0 + 4 * cell, fill=C_LINE, width=lw1)
+                cv.create_line(x0 + c * cell, y0 + 5 * cell, x0 + c * cell, y1, fill=C_LINE, width=lw1)
         for (ra, ca, rb, cb) in ((0, 3, 2, 5), (0, 5, 2, 3), (7, 3, 9, 5), (7, 5, 9, 3)):
-            cv.create_line(x0 + ca * CELL, y0 + ra * CELL, x0 + cb * CELL, y0 + rb * CELL,
-                           fill=C_LINE, width=1)
-        cv.create_text(x0 + 2 * CELL, y0 + 4.5 * CELL, text='楚  河', fill='#8C5A2B',
-                       font=(self.piece_font, 23, 'bold'))
-        cv.create_text(x0 + 6 * CELL, y0 + 4.5 * CELL, text='汉  界', fill='#8C5A2B',
-                       font=(self.piece_font, 23, 'bold'))
+            cv.create_line(x0 + ca * cell, y0 + ra * cell, x0 + cb * cell, y0 + rb * cell,
+                           fill=C_LINE, width=lw1)
+        river_font = max(10, int(round(cell * 0.40)))
+        cv.create_text(x0 + 2 * cell, y0 + 4.5 * cell, text='楚  河', fill='#9A7A4F',
+                       font=(self.piece_font, river_font, 'bold'))
+        cv.create_text(x0 + 6 * cell, y0 + 4.5 * cell, text='汉  界', fill='#9A7A4F',
+                       font=(self.piece_font, river_font, 'bold'))
         # 兵、炮位小标记
         marks = [(2, 1), (2, 7), (7, 1), (7, 7), (3, 0), (3, 2), (3, 4), (3, 6), (3, 8),
                  (6, 0), (6, 2), (6, 4), (6, 6), (6, 8)]
-        d, ln = 6, 7
+        d, ln = cell * 0.103, cell * 0.12
         for (r, c) in marks:
-            x, y = x0 + c * CELL, y0 + r * CELL
+            x, y = x0 + c * cell, y0 + r * cell
             for sx in (-1, 1):
                 for sy in (-1, 1):
                     if (c == 0 and sx < 0) or (c == 8 and sx > 0):
                         continue
                     cv.create_line(x + sx * d, y + sy * d, x + sx * (d + ln), y + sy * d,
-                                   fill=C_LINE, width=1)
+                                   fill=C_LINE, width=lw1)
                     cv.create_line(x + sx * d, y + sy * d, x + sx * d, y + sy * (d + ln),
-                                   fill=C_LINE, width=1)
+                                   fill=C_LINE, width=lw1)
 
     def _redraw(self):
         cv = self.canvas
@@ -515,6 +567,9 @@ class XiangqiApp:
         self._draw_board(cv)
         game = self.game
         now = time.perf_counter()
+        L = self.layout
+        R = L.piece_radius
+        s = L.scale
 
         # 动画相位：slide = 棋子飞行中（未落定）；settle = 已落定、播放收尾光环；None = 无动画
         eff = self.effect
@@ -532,23 +587,28 @@ class XiangqiApp:
         # 上一步起止位置（落定后显示）
         if game.last_move and landed:
             fr, fc, tr, tc = game.last_move
+            pad = R + 4 * s
+            dash = (max(2, int(round(4 * s))), max(2, int(round(3 * s))))
             for (r, c) in ((fr, fc), (tr, tc)):
                 x, y = self._pt(r, c)
-                cv.create_rectangle(x - R_PIECE - 4, y - R_PIECE - 4, x + R_PIECE + 4, y + R_PIECE + 4,
-                                    outline='#A1662F', width=2, dash=(4, 3))
+                cv.create_rectangle(x - pad, y - pad, x + pad, y + pad,
+                                    outline='#A9824F', width=max(2, int(round(2 * s))), dash=dash)
 
         # 选中棋子和可走点
         if self.selected:
             x, y = self._pt(*self.selected)
-            cv.create_oval(x - R_PIECE - 4, y - R_PIECE - 4, x + R_PIECE + 4, y + R_PIECE + 4,
-                           outline=C_SELECT, width=4)
+            pad = R + 4 * s
+            cv.create_oval(x - pad, y - pad, x + pad, y + pad,
+                           outline=C_SELECT, width=max(2, int(round(4 * s))))
+            dot = max(3.0, 7 * s)
             for (tr, tc) in self.legal_targets:
                 x, y = self._pt(tr, tc)
                 if game.board[tr * 9 + tc] == '.':
-                    cv.create_oval(x - 7, y - 7, x + 7, y + 7, fill=C_TARGET, outline='')
+                    cv.create_oval(x - dot, y - dot, x + dot, y + dot, fill=C_TARGET, outline='')
                 else:
-                    cv.create_oval(x - R_PIECE - 3, y - R_PIECE - 3, x + R_PIECE + 3, y + R_PIECE + 3,
-                                   outline=C_CAPTURE, width=4)
+                    pad = R + 3 * s
+                    cv.create_oval(x - pad, y - pad, x + pad, y + pad,
+                                   outline=C_CAPTURE, width=max(2, int(round(4 * s))))
 
         # 棋子（飞行途中先不画终点上的那枚，交给动画来画）
         fly_to = None
@@ -559,7 +619,7 @@ class XiangqiApp:
                 continue
             r, c = divmod(idx, 9)
             x, y = self._pt(r, c)
-            self._draw_piece(cv, x, y, p, R_PIECE)
+            self._draw_piece(cv, x, y, p, R)
 
         # 被将军的将/帅（落定后再显示提醒）
         over = game.result()
@@ -569,8 +629,10 @@ class XiangqiApp:
                 idx = game.board.index(kchar)
                 r, c = divmod(idx, 9)
                 x, y = self._pt(r, c)
-                cv.create_oval(x - R_PIECE - 5, y - R_PIECE - 5, x + R_PIECE + 5, y + R_PIECE + 5,
-                               outline='#E53935', width=4, dash=(5, 3))
+                pad = R + 5 * s
+                cv.create_oval(x - pad, y - pad, x + pad, y + pad,
+                               outline='#E53935', width=max(2, int(round(4 * s))),
+                               dash=(max(2, int(round(5 * s))), max(2, int(round(3 * s)))))
 
         # 落子 / 吃子动画特效
         if eff is not None:
@@ -587,13 +649,16 @@ class XiangqiApp:
                 dx, dy = x2 - x1, y2 - y1
                 dist = math.hypot(dx, dy) or 1.0
                 ux, uy = dx / dist, dy / dist
-                sx, sy = x1 + ux * (R_PIECE - 3), y1 + uy * (R_PIECE - 3)
-                ex, ey = x2 - ux * (R_PIECE + 2), y2 - uy * (R_PIECE + 2)
-                dash = () if kind == 'hint' else (9, 6)
-                cv.create_line(sx, sy, ex, ey, fill=col, width=4, arrow=tk.LAST,
-                               arrowshape=(16, 20, 9), dash=dash, capstyle=tk.ROUND)
-                cv.create_oval(x2 - R_PIECE - 4, y2 - R_PIECE - 4, x2 + R_PIECE + 4, y2 + R_PIECE + 4,
-                               outline=col, width=3, dash=dash)
+                sx, sy = x1 + ux * (R - 3 * s), y1 + uy * (R - 3 * s)
+                ex, ey = x2 - ux * (R + 2 * s), y2 - uy * (R + 2 * s)
+                dash = () if kind == 'hint' else (max(2, int(round(9 * s))), max(2, int(round(6 * s))))
+                arrowshape = (max(8, int(round(16 * s))), max(10, int(round(20 * s))),
+                              max(4, int(round(9 * s))))
+                cv.create_line(sx, sy, ex, ey, fill=col, width=max(2, int(round(4 * s))),
+                               arrow=tk.LAST, arrowshape=arrowshape, dash=dash, capstyle=tk.ROUND)
+                pad = R + 4 * s
+                cv.create_oval(x2 - pad, y2 - pad, x2 + pad, y2 + pad,
+                               outline=col, width=max(2, int(round(3 * s))), dash=dash)
 
         # 无效点击的红色提示圈
         if self.flash is not None:
@@ -604,20 +669,32 @@ class XiangqiApp:
             self._draw_banner(cv)
 
     def _draw_piece(self, cv, x, y, p, rad):
-        """在 (x, y) 画一枚棋子，rad 为半径。"""
+        """在 (x, y) 画一枚棋子；正常尺寸使用素材，缩小特效沿用矢量绘制。"""
+        L = self.layout
+        R = L.piece_radius
+        s = L.scale
         color = C_RED if p.isupper() else C_BLACK
-        sh = rad / float(R_PIECE)
-        cv.create_oval(x - rad + 2 * sh, y - rad + 3 * sh, x + rad + 2 * sh, y + rad + 3 * sh,
+        if abs(rad - R) < 1e-6:
+            cv.create_image(x, y, image=self.piece_images.get(p, L.piece_diameter))
+            return
+        sh = rad / float(R) if R else 1.0
+        shadow = 2 * s * sh
+        cv.create_oval(x - rad + shadow, y - rad + shadow * 1.5,
+                       x + rad + shadow, y + rad + shadow * 1.5,
                        fill='#B8935A', outline='')
         cv.create_oval(x - rad, y - rad, x + rad, y + rad,
-                       fill=C_PIECE_FACE, outline='#7A5A36', width=2)
-        cv.create_oval(x - rad + 4 * sh, y - rad + 4 * sh, x + rad - 4 * sh, y + rad - 4 * sh,
-                       outline=color, width=1)
-        fs = max(8, int(round(21 * sh)))
+                       fill=C_PIECE_FACE, outline='#7A5A36', width=max(1, int(round(2 * s))))
+        inset = 4 * s * sh
+        cv.create_oval(x - rad + inset, y - rad + inset, x + rad - inset, y + rad - inset,
+                       outline=color, width=max(1, int(round(s))))
+        fs = max(8, int(round(L.cell * 0.36 * sh)))
         cv.create_text(x, y, text=DISPLAY[p], fill=color, font=(self.piece_font, fs, 'bold'))
 
     def _draw_effect(self, cv, eff, now, phase, p):
         """落子/吃子动画：滑行、残影、被吃棋子红闪缩小、冲击波、落定光环。"""
+        L = self.layout
+        R = L.piece_radius
+        s = L.scale
         fr, fc, tr, tc = eff['mv']
         x1, y1 = self._pt(fr, fc)
         x2, y2 = self._pt(tr, tc)
@@ -637,73 +714,82 @@ class XiangqiApp:
                 pe = ease_out(max(0.0, p - lag))
                 tx, ty = x1 + (x2 - x1) * pe, y1 + (y2 - y1) * pe
                 col = _blend(C_PIECE_FACE, C_BOARD, 0.45 + 0.22 * k)
-                rr = R_PIECE - 4 - 2 * k
+                rr = R - 4 * s - 2 * k * s
                 cv.create_oval(tx - rr, ty - rr, tx + rr, ty + rr, fill=col, outline='')
 
             # 被吃的棋子：先红闪，再缩小消失；同时向外扩散一圈冲击波
             if captured != '.':
                 flash = max(0.0, 1.0 - p / 0.45) if p < 0.45 else 0.0
                 shrink = 0.0 if p < 0.22 else ease_out((p - 0.22) / 0.78)
-                rad = R_PIECE * max(0.0, 1.0 - shrink * 0.96)
+                rad = R * max(0.0, 1.0 - shrink * 0.96)
                 face = _blend(C_PIECE_FACE, '#F2645A', flash)
-                if rad > 3:
-                    cv.create_oval(x2 - rad + 2, y2 - rad + 3, x2 + rad + 2, y2 + rad + 3,
+                if rad > 3 * s:
+                    shadow = 2 * s
+                    cv.create_oval(x2 - rad + shadow, y2 - rad + shadow * 1.5,
+                                   x2 + rad + shadow, y2 + rad + shadow * 1.5,
                                    fill='#B8935A', outline='')
                     cv.create_oval(x2 - rad, y2 - rad, x2 + rad, y2 + rad,
-                                   fill=face, outline='#7A3A2A', width=2)
+                                   fill=face, outline='#7A3A2A', width=max(1, int(round(2 * s))))
+                    fs = max(8, int(round(L.cell * 0.36 * rad / R)))
                     cv.create_text(x2, y2, text=DISPLAY[captured],
                                    fill=C_RED if captured.isupper() else C_BLACK,
-                                   font=(self.piece_font, max(8, int(round(21 * rad / R_PIECE))), 'bold'))
-                ring_r = R_PIECE + 4 + p * 26
+                                   font=(self.piece_font, fs, 'bold'))
+                ring_r = R + 4 * s + p * 26 * s
                 ring_col = _blend('#E53935', C_BOARD, 0.12 + 0.80 * p)
                 cv.create_oval(x2 - ring_r, y2 - ring_r, x2 + ring_r, y2 + ring_r,
-                               outline=ring_col, width=max(1.0, 4.2 - 2.8 * p))
+                               outline=ring_col, width=max(1.0, (4.2 - 2.8 * p) * s))
 
-            # 飞行中的棋子：略放大一点，落点前收回到正常大小
-            rad = R_PIECE * (1.0 + 0.10 * math.sin(math.pi * min(1.0, p * 1.12)))
-            self._draw_piece(cv, mx, my, piece, rad)
+            # 飞行中的棋子沿用同一素材，避免动画前后样式跳变
+            self._draw_piece(cv, mx, my, piece, R)
         else:
             # 落定收尾：从落点向外扩散一圈光环，逐渐融入棋盘底色
             t_ms = (now - eff['t0']) * 1000.0
             sp = max(0.0, min(1.0, (t_ms - eff['slide_ms']) / max(1.0, float(eff['settle_ms']))))
             if captured != '.':
                 base_col = C_CAPTURE
-                ring_r = R_PIECE + 3 + ease_out(sp) * 24
-                width0 = 4.2
+                ring_r = R + 3 * s + ease_out(sp) * 24 * s
+                width0 = 4.2 * s
             else:
                 base_col = '#D98A1F'
-                ring_r = R_PIECE + 3 + ease_out(sp) * 13
-                width0 = 3.2
+                ring_r = R + 3 * s + ease_out(sp) * 13 * s
+                width0 = 3.2 * s
             cv.create_oval(x2 - ring_r, y2 - ring_r, x2 + ring_r, y2 + ring_r,
                            outline=_blend(base_col, C_BOARD, 0.15 + 0.8 * sp),
-                           width=max(1.0, width0 * (1.0 - sp) + 0.6))
+                           width=max(1.0, width0 * (1.0 - sp) + 0.6 * s))
 
     def _draw_flash(self, cv, now):
         """无效点击：在被点的格子上闪一圈收缩的红圈。"""
         fl = self.flash
         ms = max(1.0, float(fl.get('ms', 340)))
         t = max(0.0, min(1.0, (now - fl['t0']) * 1000.0 / ms))
+        L = self.layout
+        s = L.scale
         r, c = fl['square']
         x, y = self._pt(r, c)
-        rad = R_PIECE + 8 - 6 * t
+        rad = L.piece_radius + (8 - 6 * t) * s
         col = _blend('#E53935', C_BOARD, 0.10 + 0.80 * t)
-        cv.create_oval(x - rad, y - rad, x + rad, y + rad, outline=col, width=3)
+        cv.create_oval(x - rad, y - rad, x + rad, y + rad,
+                       outline=col, width=max(2, int(round(3 * s))))
 
     def _draw_banner(self, cv):
         """对局结束横幅。"""
         b = self.banner
-        cx = MARGIN_X + 4 * CELL
-        cy = MARGIN_Y + 4.5 * CELL
-        w, h = 392, 112
+        L = self.layout
+        s = L.scale
+        cx = L.x0 + 4 * L.cell
+        cy = L.y0 + 4.5 * L.cell
+        w, h = 392 * s, 112 * s
+        inset = 6 * s
         cv.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2,
-                            fill='#2B2118', outline='#E3B566', width=3)
-        cv.create_rectangle(cx - w / 2 + 6, cy - h / 2 + 6, cx + w / 2 - 6, cy + h / 2 - 6,
-                            outline='#8C6A3C', width=1)
-        cv.create_text(cx, cy - 16, text=b['title'], fill='#FFE9B0',
-                       font=(self.ui_font, 22, 'bold'))
+                            fill=C_HEADER, outline='#CFE7DF', width=max(2, int(round(3 * s))))
+        cv.create_rectangle(cx - w / 2 + inset, cy - h / 2 + inset,
+                            cx + w / 2 - inset, cy + h / 2 - inset,
+                            outline='#6FA595', width=max(1, int(round(s))))
+        cv.create_text(cx, cy - 16 * s, text=b['title'], fill='#FFFFFF',
+                       font=(self.ui_font, max(10, int(round(22 * s))), 'bold'))
         if b.get('sub'):
-            cv.create_text(cx, cy + 28, text=b['sub'], fill='#E8D5AE',
-                           font=(self.ui_font, 11))
+            cv.create_text(cx, cy + 28 * s, text=b['sub'], fill='#D7EBE4',
+                           font=(self.ui_font, max(8, int(round(11 * s)))))
 
     # ==================================================================
     # 动画 / 反馈 / 电脑落子节奏
@@ -971,7 +1057,7 @@ class XiangqiApp:
 
         def work():
             try:
-                res = engine.Engine().search(board, side, max_depth=max_depth, time_limit=tl)
+                res = ai_engine.search(board, side, max_depth=max_depth, time_limit=tl)
                 mv = res['move']
                 scores = res.get('scores') or []
                 # 只保留不会让自己立刻判负（如长将判负）或再循环就成己方长将的着法
@@ -1063,7 +1149,7 @@ class XiangqiApp:
             elif self.mode_key == 'black_ai':
                 msg = '新的一局开始。你执黑，电脑（红方）先走。'
             else:
-                msg = '新的一局开始。双人对弈，红方先走。'
+                msg = '新的一局开始。两边由你接手，红黑双方都由你走，红方先走。'
             self.chat('sys', msg)
         self._update_status()
         if self._is_ai_turn():
@@ -1192,56 +1278,46 @@ class XiangqiApp:
     # 顶部按钮与设置
     # ==================================================================
     def _open_lessons(self):
-        """进入“棋谱学堂”视图（20 课：4 开局 + 6 冷门 + 2 杀法 + 8 古谱残局）。"""
+        """进入“棋谱学堂”视图（52 课：4 开局 + 6 冷门 + 16 名局赏析 + 2 杀法 + 24 古谱残局）。"""
         if self.lesson_view is None:
             import lesson
-            self.lesson_view = lesson.LessonView(self.root, on_play=self._play_from_lesson,
-                                                 on_home=self._show_home)
+            self.lesson_view = lesson.LessonView(self.root, piece_images=self.piece_images,
+                                                 sound=self.sound, on_home=self._show_home,
+                                                 llm_client=self.llm_client)
         self._show_view('lesson')
 
-    def _play_from_lesson(self, fen, title=''):
-        self._show_view('game')
-        try:
-            self.root.focus_force()
-        except Exception:
-            pass
-        self.start_from_position(fen, title)
+    def _on_new_click(self):
+        self._new_game(silent=False)
 
-    def start_from_position(self, fen, title=''):
-        """从指定 FEN 局面开一局（棋谱学堂「用当前局面和电脑练」）：你执轮到走棋的一方。"""
-        try:
-            game = Game(fen)
-        except Exception as e:
-            self.chat('warn', f'载入局面失败：{e}')
+    def _open_board_setup(self):
+        if self.effect is not None or self.ai_thinking or (self.coach_busy and not self.llm_waiting):
+            self.chat('sys', '等这步走完 / 电脑想完再摆棋吧。')
             return
-        side = game.turn
-        if side == RED:
-            opt, key = MODE_OPTIONS[0], 'red_ai'
-        else:
-            opt, key = MODE_OPTIONS[1], 'black_ai'
-        self.mode_var.set(opt)
-        self.mode_key = key
-        self.human_sides = {side}
-        self.coach.human_sides = {side}
-        self._cancel_animations()
-        self.ai_thinking = False
+        from board_setup import open_board_setup
+        fen = open_board_setup(self.root, self.piece_images, self.ui_font, self.piece_font,
+                               self.game.fen(), title='摆棋')
+        if not fen:
+            return
+        self._apply_setup_fen(fen)
+
+    def _apply_setup_fen(self, fen):
+        self.game = Game(fen)
         self.version += 1
+        self.ai_thinking = False
+        self._cancel_animations()
         self._warned_keys.clear()
         self.banner = None
         self._clear_selection()
         self.hint = None
-        self.game = game
         self.coach.on_position_changed()
         self._redraw()
-        label = f'：{title}' if title else ''
-        self.chat('sys', f'已从棋谱载入局面{label}。你执{side_name(side)}，轮到{side_name(side)}走；'
-                         f'可以直接点棋子走，或问我“该我走什么”。')
         self._update_status()
-        if self._is_ai_turn():
+        self.chat('sys', f'已摆好局面，{side_name(self.game.turn)}先走。')
+        res = self.game.result()
+        if res is not None:
+            self._announce_result(res)
+        elif self._is_ai_turn():
             self._start_ai()
-
-    def _on_new_click(self):
-        self._new_game(silent=False)
 
     def _check_repetition_warning(self):
         """同一局面第 2 次出现、再循环就成单方长将时，提醒将要被判负的一方变着。"""
@@ -1380,7 +1456,7 @@ class XiangqiApp:
         cfg = llm_mod.load_config(CONFIG_PATH)
 
         tk.Label(win, text='接入任意 OpenAI 兼容接口后，本地教练听不懂的问题会自动问 AI。\n不填 API Key 则只用本地教练（着法分析、提示、局势、威胁、应将都能用，且不联网）。',
-                 bg=C_PANEL, fg='#6B5B45', font=(self.ui_font, 9), justify='left').grid(
+                 bg=C_PANEL, fg=C_MUTED, font=(self.ui_font, 9), justify='left').grid(
             row=0, column=0, columnspan=2, sticky='w', padx=14, pady=(12, 4))
 
         rows = [
@@ -1397,7 +1473,7 @@ class XiangqiApp:
             e = tk.Entry(win, textvariable=v, width=40, font=(self.ui_font, 10),
                          show='*' if key == 'api_key' else '')
             e.grid(row=r, column=1, sticky='w', padx=(0, 14), pady=(8, 0))
-            tk.Label(win, text=tip, bg=C_PANEL, fg='#94846E', font=(self.ui_font, 8)).grid(
+            tk.Label(win, text=tip, bg=C_PANEL, fg='#7A8D85', font=(self.ui_font, 8)).grid(
                 row=r + 1, column=1, sticky='w', padx=(0, 14))
             vars_[key] = v
             r += 2
@@ -1416,6 +1492,8 @@ class XiangqiApp:
             self.cfg = new_cfg
             self.llm_client = llm_mod.LLMClient(new_cfg) if llm_mod.config_enabled(new_cfg) else None
             self.coach.set_llm(self.llm_client)
+            if self.lesson_view is not None:
+                self.lesson_view.set_llm(self.llm_client)
             if self.llm_client:
                 self.chat('sys', 'AI 设置已保存，AI 问答已开启：遇到本地教练答不上来的问题会自动问 AI。')
             else:
@@ -1440,6 +1518,12 @@ class XiangqiApp:
 
     def _on_close(self):
         self._cancel_animations()
+        if hasattr(self, 'eval_display'):
+            self.eval_display.close()
+        try:
+            ai_engine.shutdown()
+        except Exception:
+            pass
         try:
             self.sound.stop()
         except Exception:

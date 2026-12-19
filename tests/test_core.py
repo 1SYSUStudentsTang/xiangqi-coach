@@ -346,6 +346,32 @@ class TestEngine(unittest.TestCase):
         self.assertIsNone(res['move'])
 
 
+class TestPikafish(unittest.TestCase):
+    def test_pikafish_search_and_free_capture(self):
+        import pikafish
+        import ai_engine
+        if not pikafish.available():
+            self.skipTest('Pikafish 未安装')
+        try:
+            g = Game()
+            res = ai_engine.search(g.board, RED, max_depth=6, time_limit=0.8, multipv=5)
+            self.assertEqual(ai_engine.engine_name(), 'Pikafish')
+            self.assertIn(res['move'], g.legal_moves())
+            self.assertGreaterEqual(res['depth'], 1)
+            self.assertTrue(res['scores'])
+            g2 = Game('5k3/9/4r4/9/9/4R4/9/9/9/3K5 w')
+            res2 = ai_engine.search(g2.board, RED, max_depth=6, time_limit=1.0, multipv=5)
+            self.assertEqual(res2['move'], (5, 4, 2, 4))
+            self.assertGreater(res2['score'], 500)
+            ev_red = ai_engine.evaluate_for_red(g2.board, RED, max_depth=6, time_limit=0.8)
+            self.assertGreater(ev_red['score'], 500)
+            g3 = Game('5k3/9/4r4/9/9/4R4/9/9/9/3K5 b')
+            ev_black = ai_engine.evaluate_for_red(g3.board, BLACK, max_depth=6, time_limit=0.8)
+            self.assertLess(ev_black['score'], -500)
+        finally:
+            ai_engine.shutdown()
+
+
 class TestCoach(unittest.TestCase):
     def _apply(self, coach, game, reply):
         if reply.action and reply.action[0] == 'play':
@@ -414,6 +440,11 @@ class TestCoach(unittest.TestCase):
 
         r = c.respond('对方有什么威胁', g)
         self.assertIn('【对方威胁】', r.text)
+
+        for phrase in ('这里黑方走什么好', '这里黑方走啥好',
+                       '黑方怎么走比较好', '黑方走哪好'):
+            r = c.respond(phrase, g)
+            self.assertIn('【建议】', r.text)
 
     def test_illegal_and_piece_rules(self):
         g = Game()
@@ -493,6 +524,7 @@ class TestLLM(unittest.TestCase):
                 body = json.loads(self.rfile.read(length).decode('utf-8'))
                 captured['body'] = body
                 captured['auth'] = self.headers.get('Authorization')
+                captured['ua'] = self.headers.get('User-Agent')
                 resp = json.dumps({'choices': [{'message': {'content': '建议走炮二平五。'}}]}).encode('utf-8')
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -514,6 +546,7 @@ class TestLLM(unittest.TestCase):
             answer = client.ask_with_context('我该怎么走', g, hint='炮二平五')
             self.assertEqual(answer, '建议走炮二平五。')
             self.assertEqual(captured['auth'], 'Bearer sk-test')
+            self.assertEqual(captured['ua'], 'xiangqi-coach/1.0')
             self.assertEqual(captured['body']['model'], 'test-model')
             self.assertTrue(captured['body']['messages'][0]['content'].startswith('你是一位'))
             user_msg = captured['body']['messages'][1]['content']
@@ -524,15 +557,45 @@ class TestLLM(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_opencode_go_headers(self):
+        client = llm_mod.LLMClient({
+            'base_url': 'https://opencode.ai/inference/go/v1',
+            'model': 'deepseek-v4.1-flash',
+            'api_key': 'sk-test',
+        })
+        headers = client._headers()
+        self.assertEqual(headers['Authorization'], 'Bearer sk-test')
+        self.assertEqual(headers['User-Agent'], 'xiangqi-coach/1.0')
+        self.assertEqual(headers['x-opencode-client'], 'xiangqi-coach')
+        self.assertEqual(headers['x-opencode-session'], client.session_id)
+        self.assertTrue(headers['x-opencode-session'])
+        other = llm_mod.LLMClient({
+            'base_url': 'https://api.deepseek.com/v1',
+            'model': 'deepseek-chat',
+            'api_key': 'sk-test',
+        })
+        self.assertNotIn('x-opencode-session', other._headers())
+
 
 class TestLessons(unittest.TestCase):
     def test_catalog_structure(self):
-        from lesson_data import LESSONS
-        self.assertEqual(len(LESSONS), 20)
+        from lesson_data import LESSONS, CHESS_SAYINGS, START_FEN
+        self.assertEqual(len(LESSONS), 55)
+        self.assertEqual(len(CHESS_SAYINGS), 10)
+        sources = '\n'.join(ls['source'] for ls in LESSONS)
+        for book in ('橘中秘', '梅花谱', '适情雅趣', '梦入神机', '烂柯神机', '韬略元机', '蕉窗逸品', '四大名局', '胡杨礼赞'):
+            self.assertIn(book, sources)
+        for text, source in CHESS_SAYINGS:
+            self.assertTrue(text.strip())
+            self.assertTrue(source.strip())
         cats = {}
+        types = {}
         ids = set()
         for ls in LESSONS:
             cats[ls['category']] = cats.get(ls['category'], 0) + 1
+            self.assertIn(ls.get('type'), ('全局', '残局'))
+            self.assertEqual(ls['type'], '全局' if ls['fen'] == START_FEN else '残局')
+            types[ls['type']] = types.get(ls['type'], 0) + 1
             for k in ('id', 'title', 'category', 'source', 'fen', 'intro', 'main'):
                 self.assertIn(k, ls)
             self.assertNotIn(ls['id'], ids)
@@ -540,7 +603,9 @@ class TestLessons(unittest.TestCase):
             self.assertTrue(ls['main'])
             for n in ls['main']:
                 self.assertTrue(n.get('comment'))
-        self.assertEqual(cats, {'开局棋理': 4, '冷门奇兵': 6, '基本杀法': 2, '古谱残局': 8})
+        self.assertEqual(cats, {'开局棋理': 3, '当头炮对屏风马': 6, '冷门奇兵': 6,
+                                '名局赏析': 14, '基本杀法': 2, '古谱残局': 24})
+        self.assertEqual(types, {'全局': 29, '残局': 26})
 
     def test_all_moves_legal_and_expected_results(self):
         from lesson_data import LESSONS
@@ -621,6 +686,115 @@ class TestLessons(unittest.TestCase):
         self.assertEqual(s.idx, 0)
         self.assertEqual(s.current_fen(), fen0)
 
+    def test_lesson_practice_undo_reset_and_isolation(self):
+        from lesson_data import LESSONS
+        from lesson import LessonPractice
+        p = LessonPractice(LESSONS[0]['fen'])
+        human = p.human_side
+        mv = p.game.legal_moves()[0]
+        captured, entry, result = p.play(mv)
+        self.assertIsNotNone(entry['notation'])
+        self.assertNotEqual(p.game.turn, human)
+        self.assertIsNone(result)
+        p.play(p.game.legal_moves()[0])
+        self.assertEqual(len(p.game.history), 2)
+        self.assertTrue(p.record_lines())
+        self.assertTrue(p.undo())
+        self.assertEqual(len(p.game.history), 0)
+        self.assertEqual(p.game.turn, human)
+        p.play(mv)
+        p.reset()
+        self.assertEqual(len(p.game.history), 0)
+        self.assertEqual(p.game.turn, human)
+        self.assertEqual(p.start_fen, LESSONS[0]['fen'])
+
+    def test_lesson_practice_follows_book_then_falls_back(self):
+        from lesson_data import LESSONS
+        from lesson import LessonPractice, resolve_move
+        ls = LESSONS[0]
+        p = LessonPractice(ls['fen'], book_nodes=ls['main'], book_idx=0)
+        self.assertTrue(p.book_active())
+        mv1 = resolve_move(p.game, ls['main'][0]['move'])
+        p.play(mv1)
+        self.assertEqual(p.last_book_event, 'book')
+        self.assertEqual(p.book_idx, 1)
+        mv2 = resolve_move(p.game, ls['main'][1]['move'])
+        self.assertEqual(p.next_book_move(), mv2)
+        p.play(mv2)
+        self.assertEqual(p.book_idx, 2)
+        self.assertTrue(p.book_active())
+        self.assertTrue(p.undo())
+        self.assertEqual(len(p.game.history), 0)
+        self.assertEqual(p.book_idx, 0)
+        self.assertTrue(p.book_active())
+        p.play(mv1)
+        alt = next(m for m in p.game.legal_moves() if m != mv2)
+        p.play(alt)
+        self.assertTrue(p.off_book)
+        self.assertEqual(p.last_book_event, 'deviated')
+        self.assertFalse(p.book_active())
+        self.assertIsNone(p.next_book_move())
+        p.reset()
+        self.assertFalse(p.off_book)
+        self.assertEqual(p.book_idx, 0)
+        self.assertTrue(p.book_active())
+
+    def test_lesson_practice_follows_variation_branch(self):
+        from lesson_data import LESSONS
+        from lesson import LessonPractice, LessonSession, resolve_move
+        ls = LESSONS[0]
+        s = LessonSession(ls)
+        for _ in range(13):
+            s.next_node()
+        var = s.available_variations()[0]
+        p = LessonPractice(s.current_fen(), book_nodes=s.nodes, book_idx=s.idx)
+        first = resolve_move(p.game, var['moves'][0]['move'])
+        p.play(first)
+        self.assertEqual(p.last_book_event, 'variation')
+        self.assertEqual(p.book_line_label, var['name'])
+        second = resolve_move(p.game, var['moves'][1]['move'])
+        self.assertEqual(p.next_book_move(), second)
+        p.play(second)
+        self.assertEqual(p.book_idx, 2)
+
+    def test_lesson_practice_book_end_uses_fallback(self):
+        from lesson_data import LESSONS
+        from lesson import LessonPractice, resolve_move
+        ls = LESSONS[0]
+        p = LessonPractice(ls['fen'], book_nodes=ls['main'][:1], book_idx=0)
+        mv = resolve_move(p.game, ls['main'][0]['move'])
+        p.play(mv)
+        self.assertTrue(p.book_ended)
+        self.assertFalse(p.book_active())
+        self.assertIsNone(p.next_book_move())
+        p.play(p.game.legal_moves()[0])
+        self.assertEqual(p.last_book_event, 'book_end')
+
+    def test_lesson_practice_both_sides_control_and_undo(self):
+        from lesson_data import LESSONS
+        from lesson import LessonPractice, resolve_move
+        ls = LESSONS[0]
+        p = LessonPractice(ls['fen'], book_nodes=ls['main'], book_idx=0, both_sides=True)
+        self.assertTrue(p.controls(RED))
+        self.assertTrue(p.controls(BLACK))
+        mv1 = resolve_move(p.game, ls['main'][0]['move'])
+        p.play(mv1)
+        self.assertEqual(p.game.turn, BLACK)
+        self.assertTrue(p.controls(p.game.turn))
+        mv2 = resolve_move(p.game, ls['main'][1]['move'])
+        p.play(mv2)
+        self.assertEqual(len(p.game.history), 2)
+        self.assertTrue(p.undo())
+        self.assertEqual(len(p.game.history), 1)
+        self.assertEqual(p.game.turn, BLACK)
+        p.reset()
+        self.assertTrue(p.both_sides)
+        self.assertEqual(len(p.game.history), 0)
+        single = LessonPractice(ls['fen'])
+        self.assertFalse(single.both_sides)
+        self.assertTrue(single.controls(RED))
+        self.assertFalse(single.controls(BLACK))
+
     def test_session_practice_fen_and_other_lessons(self):
         from lesson_data import LESSONS
         from lesson import LessonSession
@@ -633,6 +807,31 @@ class TestLessons(unittest.TestCase):
             self.assertEqual(g.fen(), fen)
             self.assertIn('回合', s.current_header())
             self.assertTrue(s.current_comment())
+
+
+class TestBoardLayout(unittest.TestCase):
+    def test_fit_matches_base_board(self):
+        from board_layout import BoardLayout
+        layout = BoardLayout(556, 598)
+        self.assertAlmostEqual(layout.cell, 58.0, places=2)
+        self.assertAlmostEqual(layout.x0, 46.0, places=1)
+        self.assertAlmostEqual(layout.y0, 38.0, places=1)
+        self.assertEqual(layout.piece_diameter, 56)
+
+    def test_flip_maps_corners_and_clicks(self):
+        from board_layout import BoardLayout
+        layout = BoardLayout(556, 598)
+        for row, col in ((0, 0), (9, 8), (3, 2), (6, 7)):
+            x, y = layout.point(row, col, flipped=True)
+            self.assertEqual(layout.square_at(x, y, flipped=True), (row, col))
+        self.assertEqual(layout.square_at(*layout.point(0, 0, flipped=False), flipped=True), (9, 8))
+
+    def test_large_canvas_scales_cell_and_piece(self):
+        from board_layout import BoardLayout
+        small = BoardLayout(496, 536)
+        big = BoardLayout(960, 1000)
+        self.assertGreater(big.cell, small.cell * 1.5)
+        self.assertGreater(big.piece_diameter, small.piece_diameter)
 
 
 if __name__ == '__main__':

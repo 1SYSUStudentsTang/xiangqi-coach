@@ -5,8 +5,12 @@
 """
 
 import json
+import socket
+import time
 import urllib.error
 import urllib.request
+import uuid
+from urllib.parse import urlparse
 
 from rules import side_name, board_diagram
 
@@ -77,8 +81,25 @@ def build_share_text(game):
 class LLMClient:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.session_id = str(uuid.uuid4())
 
-    def ask(self, system, user, timeout=60):
+    def _headers(self):
+        headers = {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Authorization': 'Bearer ' + self.cfg['api_key'],
+            'User-Agent': 'xiangqi-coach/1.0',
+            'Accept': 'application/json',
+        }
+        try:
+            host = (urlparse(self.cfg['base_url']).hostname or '').lower()
+        except ValueError:
+            host = ''
+        if host == 'opencode.ai' or host.endswith('.opencode.ai'):
+            headers['x-opencode-session'] = self.session_id
+            headers['x-opencode-client'] = 'xiangqi-coach'
+        return headers
+
+    def ask(self, system, user, timeout=120):
         base = self.cfg['base_url'].rstrip('/')
         url = base + '/chat/completions'
         payload = {
@@ -91,21 +112,36 @@ class LLMClient:
             'stream': False,
         }
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-        req = urllib.request.Request(url, data=data, headers={
-            'Content-Type': 'application/json; charset=utf-8',
-            'Authorization': 'Bearer ' + self.cfg['api_key'],
-        })
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode('utf-8', 'replace'))
-        except urllib.error.HTTPError as e:
+        body = None
+        for attempt in range(2):
+            req = urllib.request.Request(url, data=data, headers=self._headers())
             try:
-                detail = e.read().decode('utf-8', 'replace')[:200]
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read().decode('utf-8', 'replace')
+            except urllib.error.HTTPError as e:
+                try:
+                    detail = e.read().decode('utf-8', 'replace')[:200]
+                except Exception:
+                    detail = ''
+                raise RuntimeError(f'接口返回错误（HTTP {e.code}）：{detail}')
+            except (TimeoutError, socket.timeout, urllib.error.URLError, OSError) as e:
+                is_timeout = (isinstance(e, (TimeoutError, socket.timeout))
+                              or 'timed out' in str(e).lower())
+                if attempt == 0:
+                    time.sleep(0.8)
+                    continue
+                if is_timeout:
+                    raise RuntimeError(
+                        f'请求超时（{timeout} 秒内未返回完整回答），可能是网络不稳定或模型思考时间较长；'
+                        '请稍后重试，本地教练仍可直接回答“提示”“局势”“对方有什么威胁”。')
+                raise RuntimeError(f'连不上接口（{e}）')
+            try:
+                body = json.loads(raw)
             except Exception:
-                detail = ''
-            raise RuntimeError(f'接口返回错误（HTTP {e.code}）：{detail}')
-        except Exception as e:
-            raise RuntimeError(f'连不上接口（{e}）')
+                raise RuntimeError('接口返回格式无法识别：' + raw[:150])
+            break
+        if body is None:
+            raise RuntimeError('接口没有返回内容')
         try:
             return (body['choices'][0]['message']['content'] or '').strip()
         except Exception:

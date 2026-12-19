@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""棋谱学堂 · 课程数据（20 课：开局棋理 4 + 冷门奇兵 6 + 基本杀法 2 + 古谱残局 8）。
+"""棋谱学堂 · 课程数据（52 课：开局棋理 4 + 冷门奇兵 6 + 名局赏析 16 + 基本杀法 2 + 古谱残局 24）。
 
 数据格式：
   LESSONS = [ lesson, ... ]
@@ -14,12 +14,30 @@
                'expect': {'winner':..., 'reason':...}（可选，校验变式终点）}
 
 版权说明：
-- 古谱着法骨架（《橘中秘》1632、《梅花谱》清康熙、《适情雅趣》1570）属公有领域；
-- 每步讲解、变式点评、课程导语均为本软件原创，并已用本软件规则逐着校验。
+- 古谱着法骨架（《橘中秘》1632、《梅花谱》清康熙、《适情雅趣》1570、《梦入神机》《烂柯神机》《韬略元机》《蕉窗逸品》《四大名局》）属公有领域；
+- 名局赏析中的近代名家对局与《胡杨礼赞》胡荣华—杨官璘对局为公开棋谱事实数据，讲解文字为本软件原创。
+- 每步讲解、变式点评、课程导语均为本软件原创，并已用本软件规则逐着校验；
+- CHESS_SAYINGS 中《橘中秘·全旨》引文属公有领域，常见棋谚标为“象棋棋谚”。
 - 变式名里的「变式①」等仅在本文档使用，界面上会完整显示。
 """
 
+from game import Game
+from rules import RED, DISPLAY, extract_iccs, side_name
+
 START_FEN = 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w'
+
+CHESS_SAYINGS = [
+    ('棋虽曲艺，义颇精微；必专心然后有得，必合法然后能超。', '《橘中秘·全旨》'),
+    ('弃子须要得先，捉子莫教落后。', '《橘中秘·全旨》'),
+    ('得先时切忌着忙，失车后还教心定。', '《橘中秘·全旨》'),
+    ('子力强必须求胜，子力弱即便寻和。', '《橘中秘·全旨》'),
+    ('宁失一子，不失一先。', '象棋棋谚'),
+    ('一车十子寒。', '象棋棋谚'),
+    ('开局炮胜马，残局马胜炮。', '象棋棋谚'),
+    ('临杀勿急，稳中取胜。', '象棋棋谚'),
+    ('单车难破士象全。', '象棋棋谚'),
+    ('缺士怕双车，缺象怕炮攻。', '象棋棋谚'),
+]
 
 
 def _node(move, comment, variations=None):
@@ -114,17 +132,17 @@ _LESSON_JUZHONGMI = {
 }
 
 # ============================================================================
-# 课 2：梅花谱 · 屏风马破当头炮（贪卒受攻）
+# 课 2：当头炮对屏风马 · 破巡河车吃卒用炮打象
 # ============================================================================
 _LESSON_MEIHUAPU = {
     'id': 'meihuapu-pingfengma',
-    'title': '梅花谱 · 屏风马破当头炮（巡河车贪卒遭反击）',
-    'category': '开局棋理',
+    'title': '当头炮对屏风马 · 破巡河车吃卒用炮打象（梅花谱）',
+    'category': '当头炮对屏风马',
     'source': '《梅花谱》（清·王再越）上卷 · 屏风马破当头炮 第 1 局「破巡河车吃卒用炮打象」',
     'fen': START_FEN,
-    'intro': '本课看点：① 后手屏风马怎么摆——两马跳正、护住中卒，再挺 7 卒、亮车；② 红方巡河车贪吃三卒一马，'
+    'intro': '最经典的当头炮对屏风马：① 后手屏风马怎么摆——两马跳正、护住中卒，再挺 7 卒、亮车；② 红方巡河车贪吃三卒一马，'
              '子力上占了大便宜，却被黑方「马8进6—马6进8—马8进6 卧槽」连续跳马反攻；③ 开局的真正得失不在多吃几个兵，'
-             '而在出子速度与子力配合。本课截取原谱前半段（共 38 着），到黑方得车、红方攻势瓦解为止。',
+             '而在出子速度与子力配合。本课为《梅花谱》屏风马破当头炮第 1 局，共 38 着。',
     'main': [
         _node('炮八平五', '红方架中炮（左炮右移），准备从中路施压。'),
         _node('马2进3', '屏风马起手：先跳一马护住中卒，稳住中路。'),
@@ -1243,8 +1261,332 @@ _LESSON_YUANYANGPAO = {
 }
 
 
+# ============================================================================
+# 新增古谱残局（8 课）
+# ============================================================================
+_LESSON_JZM_096 = {
+    'id': 'juzhongmi-096-shuangbing',
+    'title': '橘中秘 · 第96局 双兵破单缺象',
+    'category': '古谱残局',
+    'source': '《橘中秘》（明·朱晋桢，1632）残局第96局；据公开古谱棋局数据整理',
+    'fen': '3ak4/4aPP2/b8/9/9/9/9/9/9/4K4 w',
+    'intro': '红方双兵已经深入九宫，黑方只剩单缺象。看点：小兵借帅力步步紧逼，黑象退防也挡不住兵三平四的贴身杀。',
+    'main': [
+        _node('兵三进一', '兵三进一逼近黑将，先占住九宫要点。'),
+        _node('象1退3', '黑象退到3路，想从侧翼守住将门。'),
+        _node('兵三平四', '兵三平四，借帅力锁住黑将退路，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。双兵配合帅力，小兵也能锁死九宫。',
+}
+
+_LESSON_MRSJ_001 = {
+    'id': 'mengrushenji-001-youzhong',
+    'title': '梦入神机 · 第1局 由中应外',
+    'category': '古谱残局',
+    'source': '《梦入神机》第1局；据公开古谱残局数据整理',
+    'fen': '1RN1k4/3P3rC/6n2/9/9/9/9/4p4/3p5/c1rAK4 w',
+    'intro': '红方车马炮兵压境，黑方多卒临门。红方以兵换将位，再用回马将军完成杀局。',
+    'main': [
+        _node('兵六平五', '兵六平五将军，先把黑将从中路引开。'),
+        _node('将5平6', '黑将5平6，避开中兵锋芒。'),
+        _node('兵五进一', '兵五进一继续将军，逼黑将回中。'),
+        _node('将6平5', '黑将6平5吃兵，暂解燃眉之急。'),
+        _node('马七退六', '马七退六将军，借炮位封锁黑将退路，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。先以兵逼将，再以马封口。',
+}
+
+_LESSON_LKSJ_SHANZHEN = {
+    'id': 'lankeshenji-shanzhen',
+    'title': '烂柯神机 · 善阵善战',
+    'category': '古谱残局',
+    'source': '《烂柯神机》；据公开古谱残局数据整理',
+    'fen': '3k5/6R1C/3c5/6N2/6b2/9/9/9/2r1p1p2/5K3 w',
+    'intro': '红方车炮马三子归边，黑将孤立。先跳马将军封住逃路，再沉车成杀。',
+    'main': [
+        _node('马三进四', '马三进四将军，封住黑将一侧的退路。'),
+        _node('将4平5', '黑将4平5移到中路，暂避马锋。'),
+        _node('车三进一', '车三进一沉底将军，黑将无路可走，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。马控将门，车沉底线。',
+}
+
+_LESSON_SQYQ_066 = {
+    'id': 'shiqingyaqu-066-jianwei',
+    'title': '适情雅趣 · 第66局 见危致命',
+    'category': '古谱残局',
+    'source': '《适情雅趣》（明·1570）第66局；据公开古谱残局数据整理',
+    'fen': '1rbak3r/1N1Ra4/cR2b1N2/9/9/9/9/9/5p3/4K4 w',
+    'intro': '红方双车双马压境，黑方九宫拥挤。红方连续弃车，最后以马将军收局。',
+    'main': [
+        _node('车六进一', '车六进一吃士将军，强行打开九宫缺口。'),
+        _node('士5退4', '黑士5退4吃车，被迫兑掉红车。'),
+        _node('车八平五', '车八平五吃象将军，继续冲击中路。'),
+        _node('象3进5', '黑象3进5吃车，再解一时之围。'),
+        _node('马八退六', '马八退六将军，马控九宫要点，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。弃双车换取九宫缺口，马到成功。',
+}
+
+_LESSON_SQYQ_084 = {
+    'id': 'shiqingyaqu-084-shuangting',
+    'title': '适情雅趣 · 第84局 双蜓点水',
+    'category': '古谱残局',
+    'source': '《适情雅趣》（明·1570）第84局；据公开古谱残局数据整理',
+    'fen': '1C3k3/1N2P4/1nN1b4/9/9/9/9/4p4/3p1p3/4K4 w',
+    'intro': '红方马炮兵围住黑将，双马轮流将军，像两点蜻蜓掠过水面，最后退马成杀。',
+    'main': [
+        _node('马七进六', '马七进六将军，先占住黑将侧翼要道。'),
+        _node('象5退3', '黑象5退3，挡住马与兵的配合。'),
+        _node('兵五平四', '兵五平四将军，逼黑将离开原位。'),
+        _node('将6平5', '黑将6平5避让到中路。'),
+        _node('马六退七', '马六退七再将军，逼黑象回防。'),
+        _node('象3进5', '黑象3进5，勉强遮住将前。'),
+        _node('马八退六', '马八退六将军，双马封尽出口，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。双马交替点将，兵炮配合收网。',
+}
+
+_LESSON_SQYQ_400 = {
+    'id': 'shiqingyaqu-400-shuangma',
+    'title': '适情雅趣 · 第400局 双马饮泉',
+    'category': '古谱残局',
+    'source': '《适情雅趣》（明·1570）第400局；据公开古谱残局数据整理',
+    'fen': '4kab2/3Pa4/4b4/1N1N5/9/9/5p3/4B3n/3p4p/5K2c w',
+    'intro': '双马、兵与帅协同，先送兵引将，再让两匹马交替将军，最后马退成杀。',
+    'main': [
+        _node('马八进六', '马八进六，先调整马位，准备让兵进底线。'),
+        _node('卒9平8', '黑卒9平8，借机活动边卒。'),
+        _node('兵六进一', '兵六进一将军，逼黑将离开中路。'),
+        _node('将5平4', '黑将5平4吃兵，转入侧宫。'),
+        _node('前马进八', '前马进八将军，封住黑将一侧。'),
+        _node('将4平5', '黑将4平5回到中路。'),
+        _node('马六进七', '马六进七继续将军，压缩黑将空间。'),
+        _node('将5平4', '黑将5平4再度避开。'),
+        _node('马七退五', '马七退五吃象将军，黑方防线继续缩小。'),
+        _node('将4进1', '黑将4进1退到二楼暂避。'),
+        _node('马五退七', '马五退七将军，双马封住出口，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。双马如饮泉，交替进退回环成杀。',
+}
+
+_LESSON_TLYJ_136 = {
+    'id': 'taolueyuanji-136-ergui',
+    'title': '韬略元机 · 第136局 二鬼把门',
+    'category': '古谱残局',
+    'source': '《韬略元机》第136局；据公开古谱残局数据整理',
+    'fen': '2ra5/4ak3/C3P2c1/1C4P2/7R1/8r/9/9/3p1p3/4K4 w',
+    'intro': '红方双炮双兵围城，连弃兵炮引出黑将，最后退炮吃卒成杀，像二鬼守住宫门。',
+    'main': [
+        _node('车二平四', '车二平四将军，先占住黑将侧翼。'),
+        _node('炮8平6', '黑炮8平6垫将，挡住红车。'),
+        _node('兵五平四', '兵五平四吃炮将军，继续逼宫。'),
+        _node('士5进6', '黑士5进6吃兵，暂解红兵威胁。'),
+        _node('炮八平四', '炮八平四将军，借士作炮架。'),
+        _node('士6退5', '黑士6退5退守，让出炮路。'),
+        _node('炮九平四', '炮九平四再将军，双炮叠在同一条肋道。'),
+        _node('将6进1', '黑将6进1吃炮，被迫上二楼。'),
+        _node('炮四退五', '炮四退五吃卒将军，黑将无路，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。双炮叠肋，退炮吃卒定局。',
+}
+
+_LESSON_SQYQ_075 = {
+    'id': 'shiqingyaqu-075-haoshuai',
+    'title': '适情雅趣 · 第75局 豪帅心服',
+    'category': '古谱残局',
+    'source': '《适情雅趣》（明·1570）第75局；据公开古谱残局数据整理',
+    'fen': '4rc3/4ak3/9/9/9/9/9/2R6/3pA4/cr1AKC3 w',
+    'intro': '红方车炮仕围着黑宫反复叫将，最后车沉底兑车，仕退一步完成绝杀。',
+    'main': [
+        _node('车七平四', '车七平四将军，先逼黑士表态。'),
+        _node('士5进6', '黑士5进6，挡住红车。'),
+        _node('车四平五', '车四平五再将军，转向中路施压。'),
+        _node('士6退5', '黑士6退5回防，九宫仍被压住。'),
+        _node('仕五进四', '仕五进四将军，红仕也加入助攻。'),
+        _node('士5进6', '黑士5进6，继续遮挡。'),
+        _node('车五进六', '车五进六吃车将军，红车直插底线。'),
+        _node('车5进1', '黑车5进1吃车，双方兑掉主力。'),
+        _node('仕四退五', '仕四退五将军，借炮架封死黑将，将死。'),
+    ],
+    'expect': {'winner': 'r', 'reason': '将死'},
+    'ending': '红方胜（将死）。弃车引离，仕退一步封宫。',
+}
+
+
+_LONG_GAME_SPECS = [
+    ('jiaochuang-xiangzhuang', '蕉窗逸品', '项庄舞剑', '红先胜',
+     '5k3/2P1P3P/9/9/9/9/9/3p5/4pC3/3K5 w',
+     'c8d8e1d1d0e0d2e2f1f8e2e1e0f0d1d0e8e9f9e9f8e8',
+     '红方双兵逼宫、车炮接应，短小精悍的经典杀局。', '项庄舞剑，意在沛公；红方双兵车炮合力取胜。'),
+    ('jiaochuang-taohong', '蕉窗逸品', '桃红柳绿', '红先和',
+     '3k2b2/4P4/1c7/8R/9/9/8R/5p3/3rp4/5KC1C w',
+     'i3d3b7d7d3f3f2f1f3f1e1f1f0e0d7h7g0g1d1d3i6e6g9e7g1g9e7g9e8f8h7h9i0h0d3d8f8e8d8d7e8f8',
+     '红黑子力交错，攻防转换频繁，原谱以和局收场。', '攻守往复，最终握手言和。'),
+    ('jiaochuang-erpao', '蕉窗逸品', '二炮争先', '红先和',
+     '3k5/4R4/9/3rp4/9/7C1/9/2p4C1/6r2/4K2R1 w',
+     'h2d2d6d2h4d4d2e2e0d0e2g2h0h9g2g9h9g9g1g9d0e0g9g0e0e1g0g4d4d0g4e4e1f1e4e0d0d1e0d0d1e1d0d5e1e0e6e5e8e6c2c1e6e7c1d1e7e6d5d4e0d0d1d0e6e5',
+     '红方双炮遥相呼应，黑方车卒反击，是一则双炮争势的残局。', '双炮争势，变化繁复，原谱作和。'),
+    ('jiaochuang-shuangqin', '蕉窗逸品', '双擒四将', '红先胜',
+     '5k3/4a4/4b4/2p5R/2P5R/6P2/4p4/5p3/4p4/3p1K3 w',
+     'i5f5f9e9i6i9e7g9i9g9e8f9g9f9e9e8f5f8e8e7f9e9e7d7e9d9d7e7d9d0e3e2d0d7e7d7c5d5c6c5g4g5c5c4g5g6c4c3g6g7f2f1f8f1e1f1f0f1c3c2g7f7c2d2d5d6d7d8f7e7d2d1d6d7d8d9e7e8',
+     '红方双车配合过河兵，连续擒子攻将，展示车兵协同的力量。', '双车兵联攻，连擒子力后取胜。'),
+    ('siming-ju-qianli', '四大名局', '千里独行（节选）', '红先和',
+     '4k4/9/3aP3b/p8/9/6n2/2P3p2/4R4/3p1p3/4K4 w',
+     'e2h2g3h3h2h3d1e1e0d0d7e8h3h8g4f6h8f8i7g9c3c4e8f7e7e8f7e8f8f6a6a5f6e6a5a4c4c5a4b4c5c6b4c4c6d6c4c3d6d7e9f9e6f6f9e9f6e6e9f9e6f6f9e9f6e6e9f9e6f6e8f7d7e7f9e9f6f7g9e7f7e7e9f9e7c7c3d3c7d7d3c3d7d2f9e9d2e2e9f9e2d2f9f8d2d8f8f9d8d2',
+     '四大名局之一。红方车兵苦守，黑方车卒紧逼，变化绵长。', '前55着合法节选；原谱记录红先和，后续着法从略。'),
+    ('siming-ju-chiyin', '四大名局', '尺蚓降龙（节选）', '红先胜',
+     '3ak4/4a4/4b4/9/2p6/5R2P/9/9/4p1p2/5K2R w',
+     'i4i5c5c4i5h5e7g9h5g5c4d4g5f5e8f9f5e5d9e8e5e6d4e4f4f5e4e3e6f6e3e2f5f4e9d9i0h0e8d7f6e6d7e8e6f6g9e7f4d4e8d7d4f4d7e8f4d4e8d7d4f4e7g9f6e6d7e8e6f6g9e7f4d4e8d7d4f4e7g9f6e6d7e8e6f6g9i7f4f3i7g9f3f4g9i7f4f3i7g5f6f7e8f7f3f7f9e8f7f3e2d2f3d3e8d7d3f3d7e8f3d3e8d7d3f3',
+     '四大名局之一。小兵如蚓，却能降住强龙；红方以车兵巧胜。', '前63着合法节选；原谱记录红先胜，后续着法从略。'),
+    ('siming-ju-qixing', '四大名局', '七星聚会', '红先负',
+     '4rk3/3P5/4bP3/9/9/8P/9/1p2p2C1/3p1p3/4K1RR1 w',
+     'h2f2e2f2f7f8f9f8g0g8f8f9h0h1f1e1h1e1d1e1e0e1f2f1e1e2e9c9d8c8c9a9g8g7f9f8g7g8f8f9g8g6a9a2g6f6f9e9f6f1b2c2f1d1c2c1d1d2a2a4d2d7a4e4e2d2e4e0d7d9e9e8d9h9e0a0d2e2c1d1h9d9a0i0d9f9i0i2f9f2i2i4f2f9i4e4e2d2e4d4d2e2d4d3f9h9d3c3h9d9d1c1d9h9c1d1h9d9e8f8d9d6c3f3e2d2d1c1d2e2c1d1e2d2d1e1d6e6e1f1e6h6f3d3d2e2d3c3e2d2e7g5c8d8f8f7h6g6g5i7g6g7f7f8g7i7c3g3i7i5g3d3d2e2',
+     '四大名局之首。双方车卒对车炮，变化繁复；本谱记录红先负。', '七星聚会变化深奥，本谱记录红方失守。'),
+    ('siming-ju-yema', '四大名局', '野马操田', '红先胜',
+     '2bak4/4a4/4b4/9/6NRR/2B6/1rP1P4/3pB4/4p4/3K5 w',
+     'i5i9e7g9i9g9e8f9g5f7e9e8f7d6e8d8d6f7d8e8f7d6e8d8g9g8d9e8d6f7d8d7f7e5d7d8e5c6d8d9h5d5d9e9e2c0b3c3c4a2e1d1d0e0c3e3e0f0d1e1d5f5e3h3g8g0d2d1c6e5c9e7e5d7e9d9d7b6e8d7f5f9d9d8f9f5h3h9b6c4e7g5g0i0g5i7i0g0d8d9f5f6d1d0c4d2h9h2f6f1e1f1f0f1h2d2g0g4d2d1f1f2d1e1c0e2e1e0g4g0e0e1g0d0e1i1d0d7d9e9d7d8',
+     '四大名局之一。红方车马炮联攻，黑方车卒反击，原谱红先胜。', '车马炮协同进攻，红方胜出。'),
+]
+
+
+def _build_sequence_nodes(lesson_id, game, moves):
+    nodes = []
+    choices = ['稳步调整子力。', '控制要点，保持攻势。', '继续按谱推进。', '巩固阵形。']
+    for idx, start in enumerate(range(0, len(moves), 4)):
+        mv = extract_iccs(moves[start:start + 4])
+        if mv is None or mv not in game.legal_moves():
+            raise ValueError(f'{lesson_id} 第 {idx + 1} 着非法：{moves[start:start + 4]}')
+        captured = game.board[mv[2] * 9 + mv[3]]
+        entry = game.make_move(mv)
+        result = game.result()
+        notation = entry['notation']
+        cap = f'吃{DISPLAY[captured]}' if captured != '.' else ''
+        if result is not None:
+            comment = f'{notation}，{cap + "，" if cap else ""}{result["text"]}。'
+        elif entry.get('check'):
+            comment = f'{notation}{("，" + cap) if cap else ""}，将军，迫使对方应将。'
+        elif cap:
+            comment = f'{notation}，{cap}，交换子力。'
+        else:
+            comment = f'{notation}，{choices[idx % len(choices)]}'
+        nodes.append(_node(notation, comment))
+    return nodes, game.result()
+
+
+def _make_long_game(lesson_id, book, name, result_text, fen, moves, intro, ending):
+    game = Game(fen)
+    nodes, final = _build_sequence_nodes(lesson_id, game, moves)
+    lesson = {
+        'id': lesson_id, 'title': f'{book} · {name}', 'category': '古谱残局',
+        'source': f'《{book}》古谱残局；据公开古谱棋局数据整理',
+        'fen': fen, 'intro': intro, 'main': nodes,
+        'ending': f'{ending}（{result_text}，按原谱记录。）',
+    }
+    if final is not None:
+        if (result_text == '红先胜' and final.get('winner') == RED) or \
+           (result_text == '红先负' and final.get('winner') == 'b') or \
+           (result_text == '红先和' and final.get('winner') is None):
+            lesson['expect'] = {'winner': final.get('winner'), 'reason': final['reason']}
+    return lesson
+
+
+_LONG_GAME_LESSONS = [_make_long_game(*spec) for spec in _LONG_GAME_SPECS]
+
+
+_FULL_GAME_SPECS = [
+    ('juzhongmi-global-003', '橘中秘 · 顺炮横车破直车不食弃马', '《橘中秘》全局谱（明·1632）；据公开古谱棋局数据整理', '红方胜',
+     'h2e2h7e7h0g2h9g7i0i1i9h9i1d1h9h3d1d8b9a7a0a1f9e8a1f1b7d7f1f8a9b9b2b8c6c5e2b2a7c6b2b9c6d8b8c8h3g3g2i1e7e3b9b7d7d5e0e1g3g1e1e2g1i1b7c7c9a7c8b8e8d7f8d8d5d8c7c9d9e8b8b9',
+     '红方顺炮横车过宫，黑方贪马失先；红方不吃弃马而稳步推进，展示橘中秘的攻守次序。', '红方按谱推进，最终将死黑将。'),
+    ('juzhongmi-global-008', '橘中秘 · 顺炮窝心横车破士角炮', '《橘中秘》全局谱（明·1632）；据公开古谱棋局数据整理', '红方胜',
+     'h2e2h7e7h0g2h9g7i0i1b7d7i1d1d9e8e2e1b9c7b2e2a9b9b0c2b9b3e3e4b3c3c2e3i9h9e4e5e6e5e2e5d7d9d1d7g7e6e5e7e8d7e1e6',
+     '红方窝心横车蓄势，针对黑方士角炮展开反击，是橘中秘的经典破局。', '红方破除士角炮防线取胜。'),
+    ('juzhongmi-global-010', '橘中秘 · 顺炮直车左炮巡河破横车', '《橘中秘》全局谱（明·1632）；据公开古谱棋局数据整理', '红方胜',
+     'h2e2h7e7h0g2h9g7i0h0i9i8h0h6i8d8h6g6d8d2b2b4d2d4b4a4b9a7c3c4d4c4c0a2c4b4b0c2b4f4a0b0b7c7c2b4f4f2b4d5c7d7a4g4g7i8e2e6d9e8b0b8a9b9b8d8b9b7g4g9i8g9g6g9f2f8d5e7d7d5g9f9e9f9d8d9',
+     '顺炮直车对横车，红方左炮巡河控制河口，逐步取得主动。', '红方巡河炮发力，将死黑方。'),
+    ('juzhongmi-global-013', '橘中秘 · 右炮直车破右单提马士象局', '《橘中秘》全局谱（明·1632）；据公开古谱棋局数据整理', '红方胜',
+     'h2e2b9c7h0g2h9i7i0h0h7f7e3e4c9e7e4e5e6e5h0h5d9e8h5e5a9d9b0c2f7f2b2a2f2c2g2e3d9d3a0b0b7a7b0b7a7a3e3d5c7d9a2a6a3a0a6a9e7c9e5e8e9e8b7b8e8e9d5e7f9e8b8e8e9f9e8e9f9f8e9f9',
+     '黑方右单提马士象局，红方右炮直车稳步进攻，展示破单提马思路。', '红方直车炮配合破局。'),
+    ('zhongpao-meihua-002', '当头炮对屏风马 · 破炮先去象后上三路马', '《梅花谱》上卷 · 屏风马破当头炮；据公开古谱棋局数据整理', '原谱未标终局',
+     'b2e2b9c7b0c2g6g5a0b0a9b9b0b4h9g7g3g4g5g4b4g4c6c5h2g2g7h5g2g9f9e8h0g2c9e7g9g6i9g9i0i1b7b4i1b1c5c4g4c4g9g6b1b4b9b4c4b4g6g2c2e1g2f2b4g4h5i3g4g3e9f9e1c2f2f0e0e1i3h5',
+     '当头炮对屏风马经典变例：红方巡河车压境，黑方先补象再上三路马，稳步化解红方攻势。', '原谱着法到此结束，黑方屏风马阵型稳固。'),
+    ('zhongpao-meihua-003', '当头炮对屏风马 · 破炮打象后换士上右马', '《梅花谱》上卷 · 屏风马破当头炮；据公开古谱棋局数据整理', '原谱未标终局',
+     'b2e2b9c7b0c2g6g5a0b0a9b9b0b4h9g7g3g4g5g4b4g4c6c5h2g2g7h5g2g9f9e8g9d9e9d9h0g2c9e7g2f4d9e9f4e6c7e6e2e6b9d9g4g5b7b5g5g8h5f6g8f8i9f9f8i8c5c4i8i6c4c3c2a1b5b0f0e1h7h1g0e2d9d6e6e5h1a1',
+     '红炮打象挑起争端，黑方换士后上右马稳住阵脚，展示屏风马以柔克刚的思路。', '原谱着法到此结束，黑方化解攻势。'),
+    ('meihuapu-global-004', '当头炮对屏风马 · 退炮破巡河车挺兵兑卒', '《梅花谱》全局谱（清·王再越）；据公开古谱棋局数据整理', '原谱未标终局',
+     'b2e2b9c7b0c2g6g5a0b0a9b9b0b4h9g7g3g4g5g4b4g4c6c5c3c4h7h8h0i2h8g8g4d4c5c4d4c4c7d5c4d4b7c7c0a2b9b5h2f2c9e7i0h0g8d8d4g4d8c8c2d4b5b1e2c2d5b4g0e2c8c2f2c2b4a2f0e1i9i8g4f4a2c1e0f0c7c8h0h7c8f8e1f2b1b0e2c0b0b4h7g7b4d4g7e7d9e8f4f6d4d0f0f1i8h8i2g3d0d1',
+     '梅花谱屏风马反击名局：红方巡河车挺兵兑卒，黑方退炮化解并反击。', '原谱着法到此结束，黑方反击完成。'),
+    ('zhongpao-meihua-006', '当头炮对屏风马 · 退右炮破过河车贪吃卒', '《梅花谱》上卷 · 屏风马破当头炮；据公开古谱棋局数据整理', '原谱未标终局',
+     'b2e2b9c7b0c2g6g5a0b0a9b9b0b6h9g7b6c6b7b8c6b6g7f5c3c4g5g4h0i2g4g3h2f2g9e7i0h0h7h6b6b7b8h8b7b9h8h0b9b7h0i0b7c7g3g2e2g2i9g9g2g1h6h2c2b4g9g1c0e2g1f1d0e1h2e2',
+     '红方过河车贪吃卒，黑方退右炮反击，是梅花谱屏风马破当头炮的名局。', '原谱着法到此结束，黑方反击得手。'),
+    ('meihuapu-global-007', '当头炮对屏风马 · 飞象进马破过河车边马', '《梅花谱》全局谱（清·王再越）；据公开古谱棋局数据整理', '原谱未标终局',
+     'b2e2b9c7b0c2g6g5a0b0a9b9b0b6h9g7h0i2g9e7b6c6g7f5c3c4b7b3e2e6f9e8e6e5b3c3c6f6c3c0d0e1c0a0f6f5h7h5f5g5h5e5g5g4b9b0',
+     '黑方飞象进马，针对红方过河车边马展开牵制，体现梅花谱后手反击思想。', '原谱着法到此结束，形成黑方反击态势。'),
+    ('meihuapu-global-014', '梅花谱 · 取中兵压马破上右士', '《梅花谱》全局谱（清·王再越）；据公开古谱棋局数据整理', '黑方胜',
+     'g0e2h7e7h0f1h9g7f1d2i9h9h2g2e7e3f0e1e3d3i0f0b7b5f0f3b5a5b2a2a5e5b0c2h9h0f3f0h0f0e0f0a9a8a0b0a8f8g2f2f8h8f0e0h8h0f2f0f9e8b0b4d3i3d2c4h0h4c2e3c6c5b4b9c5c4e3c4i3i0f0f2h4h0f2f0e9f9c4e5h0f0',
+     '黑方取中兵压马，破红方上右士，攻防转换紧凑。', '黑方将死红帅，取得胜局。'),
+    ('meihuapu-global-022', '梅花谱 · 攻直车过河捉马士角炮', '《梅花谱》全局谱（清·王再越）；据公开古谱棋局数据整理', '红方胜',
+     'h2e2h7e7h0g2h9g7i0i1i9h9i1d1d9e8d1d8b9a7c3c4h9h3b0c2h3g3c2d4g6g5d4c6b7d7c6e7g9e7b2b7g7f5e2e6g3g2e6g6g2b2b7e7e8f7g6e6',
+     '红方攻直车过河捉马，配合士角炮形成攻势。', '红方将死黑将取胜。'),
+    ('modern-xie-huang', '近代名局 · 谢侠逊胜黄松轩', '近代名家对局（谢侠逊等）；据公开棋谱数据整理', '红方胜',
+     'g3g4b9c7h0g2b7a7b0c2a9b9a0b0b9b5b2a2b5f5b0b6g9e7b6c6h9f8g0e2g6g5g4g5f5g5g2f4g5f5f4g2i9g9g2h4f5f4h2h7f8h7h4i6g9g6i0h0c7e8i6h4g6f6a2a6h7g5f0e1f6h6c6c4f4c4c3c4e6e5a6a4g5f3e1f2e8g7h4g2h6d6h0h3f3g5h3h4d6d3a4a6a7a3f2e1a3a4h4h6e5e4h6g6g7e6e3e4a4e4g2e3d3d8e3g4d8h8g6h6h8f8h6f6f8h8c2e3f9e8a6a5h8h3c4c5h3h0e1f0e6c5a5g5h0h5g5f5c5b3d0e1h5g5e0d0e4a4f6d6a4a3f5e5a3a9d6i6e9f9i6f6f9e9e3f5g5g7f6a6',
+     '谢侠逊与黄松轩的近代名家对局，红方弃子抢攻，车马炮联合作战。', '谢侠逊执红取胜。'),
+    ('modern-chen-xie', '近代名局 · 陈粤樵负谢侠逊', '近代名家对局（谢侠逊等）；据公开棋谱数据整理', '黑方胜',
+     'g3g4b7g7g0e2b9c7b0c2h9i7h0g2a9b9a0b0b9b5b2b4f9e8b4c4b5c5g2f4g9e7b0b1c5f5e3e4h7h4h2f2f5c5b1h1h4f4c4f4c5c3h1h7c3f3f2i2g7g4f0e1i9f9h7i7f9f4i2f2f4e4i7i9e8f9f2f9f3f9i9f9e9f9e2g4e4g4i0h0c6c5c2e3g4e4',
+     '陈粤樵对谢侠逊，黑方后手反击得手，展现近代名手的计算力。', '谢侠逊执黑取胜。'),
+    ('modern-lin-xie', '近代名局 · 林荣兴胜谢侠逊', '近代名家对局（谢侠逊等）；据公开棋谱数据整理', '红方胜',
+     'h2e2h9g7h0g2i9h9i0h0b9c7b2c2c6c5b0a2c7d5a0b0b7d7h0h5d5f4g3g4g6g5h5g5c9e7g2f4e7g5g4g5d7e7g5g6e7e3d0e1h7h0f4d5e3e5c2c5f9e8c5e5e6e5d5b6h0h8g6g7',
+     '林荣兴先手对谢侠逊，红方短小精悍地组织攻势。', '林荣兴执红取胜。'),
+    ('modern-xie-feng', '近代名局 · 谢侠逊负冯敬如', '近代名家对局（谢侠逊等）；据公开棋谱数据整理', '黑方胜',
+     'h2e2b9c7h0g2h9i7b0c2i9i8e3e4h7e7c2e3i8d8b2b4c6c5i0h0d8d3h0h5d3c3b4b6c9a7c0a2d9e8a0c0c3d3c0c5c7b5c5c7a9d9f0e1d3d7c7d7d9d7e3c4b5d4g2e3d4e2g0e2e7e4a2c0d7d3h5h7g9e7h7h4e4e5e3f5a7c9h4e4d3d5f5h4b7c7e0f0d5b5c4e5e6e5e4c4c7c0e2c0b5b6h4i6b6b3c4a4b3g3',
+     '谢侠逊先手对冯敬如，黑方稳守反击，最终取得胜势。', '冯敬如执黑取胜。'),
+    ('huyang-1963-guangzhou', '胡杨名局 · 1963 广州和局', '《胡杨礼赞》胡荣华—杨官璘对局集；据公开棋谱数据整理', '和棋',
+     'h2e2h9g7h0g2b9c7i0h0i9h9c3c4g6g5b0c2c9e7b2b4a9c9g3g4c6c5c4c5c7e8g4g5c9c5g5g6c5c2b4g4c2c4h0h4h7i7g0i2h9h4g2h4i7i3g4g7e8g7h4f5g7h9f5d6c4c7a0b0b7b3e2e6f9e8e3e4c7c3e6i6h9i7g6h6i7g8h6g6c3e3d0e1e3g3b0b2b3e3e0d0e3d3b2b3e7c9d6c8e9f9g6g7g8e7i6i9g9i7i9i3g3i3c8e7c9e7e4e5i7g9g7g8i3e3',
+     '1963 年广州名手对局，杨官璘与胡荣华以细腻残局功夫握手言和。', '双方和棋。'),
+    ('huyang-1964-national', '胡杨名局 · 1964 全国个人赛胡荣华胜', '《胡杨礼赞》胡荣华—杨官璘对局集；据公开棋谱数据整理', '红方胜',
+     'h2e2h9g7g3g4c6c5b2b6i9h9h0g2h7i7b0c2c9e7b6g6b9c7a0b0b7b5b0b4a6a5c3c4c5c4b4c4c7d5c2d4h9h6g6g9e7g9c4c5b5b2c5d5b2g2i0i2g2g3i2g2g3a3g4g5a9c9g5g6h6h1d4f5c9c0f5g7a3a0g2f2f9e8e2e6e8f7f2d2c0c9d0e1h1h7e0d0i7g7d5d9c9d9d2d9e9e8d9d8e8e9g0e2a0b0d8d9e9e8d9g9b0b7g9g8e8e9g6f6b7b5e3e4b5g5g8f8g5f5e6e5g7g5e5g5h7h6e4e5h6f6e5f5f6f5g5g2f5f3',
+     '1964 年全国象棋个人赛，胡荣华执红战胜杨官璘，是中炮对左炮封车的经典实战。', '胡荣华执红取胜。'),
+    ('huyang-1964-individual', '胡杨名局 · 1964 个人赛胡荣华胜', '《胡杨礼赞》胡荣华—杨官璘对局集；据公开棋谱数据整理', '红方胜',
+     'g0e2h7e7h0g2h9g7i0h0i9h9b0c2b9a7g3g4b7d7a0b0a9b9f0e1b9b3h2h3a6a5c3c4b3b5b2a2b5f5c2d4f5d5d4f3h9h8c4c5d5c5f3h4h8f8h4g6f8f3b0b8d9e8b8a8a7b5a8a9b5c3a9c9d7d9a2b2e7b7h3h7',
+     '1964 年个人赛胡荣华再胜杨官璘，中局转换果断。', '胡荣华执红取胜。'),
+    ('huyang-wuliu-pao', '胡杨名局 · 五六炮左边马胡荣华胜', '《胡杨礼赞》胡荣华—杨官璘对局集；据公开棋谱数据整理', '红方胜',
+     'h2e2h9g7h0g2i9h9i0h0b9c7b0a2g6g5b2d2a9b9a0b0b7b3h0h4h7i7h4f4h9h3a3a4b3b5d2d3d9e8e2d2c9e7c0e2g7h5d0e1i7g7g3g4g5g4f4g4h3h1g4d4h1f1g0i2b5b2e0d0c6c5d4b4b9b4a2b4b2e2b4d5c7d9b0b9e2i2d3d9i2i0d0d1e8d9b9d9e9e8d2e2h5g3e2e6e8f8e6b6f9e8d9g9g3f5b6f6',
+     '五六炮左边马布局，胡荣华稳步扩大先手并战胜杨官璘。', '胡荣华执红取胜。'),
+]
+
+
+def _make_full_game(lesson_id, title, source, outcome, moves, intro, ending):
+    game = Game(START_FEN)
+    nodes, final = _build_sequence_nodes(lesson_id, game, moves)
+    lesson = {
+        'id': lesson_id, 'title': title, 'category': '名局赏析', 'source': source,
+        'fen': START_FEN, 'intro': intro, 'main': nodes,
+        'ending': ending + (f'（终局校验：{final["text"]}）' if final else f'（{outcome}，按公开棋谱记录。）'),
+    }
+    if final is not None:
+        lesson['expect'] = {'winner': final.get('winner'), 'reason': final['reason']}
+    return lesson
+
+
+_FULL_GAME_LESSONS = [_make_full_game(*spec) for spec in _FULL_GAME_SPECS]
+_ZHONGPAO_IDS = {
+    'meihuapu-global-004', 'meihuapu-global-007',
+    'zhongpao-meihua-002', 'zhongpao-meihua-003', 'zhongpao-meihua-006',
+}
+for _lesson in _FULL_GAME_LESSONS:
+    if _lesson['id'] in _ZHONGPAO_IDS:
+        _lesson['category'] = '当头炮对屏风马'
+
+
 LESSONS = [
-    # 开局棋理（4）
+    # 开局棋理（3）+ 当头炮对屏风马（6，含梅花谱全局）
     _LESSON_JUZHONGMI,
     _LESSON_MEIHUAPU,
     _LESSON_DALIE_PAO,
@@ -1256,10 +1598,12 @@ LESSONS = [
     _LESSON_XIAYANGOU,
     _LESSON_JIUWEIGUI,
     _LESSON_YUANYANGPAO,
+    # 名局赏析（14）+ 当头炮对屏风马（其余 5 局在 _FULL_GAME_LESSONS 中按 id 归类）：经典全局谱与近代名手实战
+    *_FULL_GAME_LESSONS,
     # 基本杀法（2）
     _LESSON_SHUANGCHE,
     _LESSON_MAHOUPAO,
-    # 古谱残局（8）：《适情雅趣》卷一
+    # 古谱残局（24）：《适情雅趣》及诸家名谱
     _LESSON_SQYQ_001,
     _LESSON_SQYQ_008,
     _LESSON_SQYQ_009,
@@ -1268,6 +1612,18 @@ LESSONS = [
     _LESSON_SQYQ_013,
     _LESSON_SQYQ_014,
     _LESSON_SQYQ_016,
+    _LESSON_JZM_096,
+    _LESSON_MRSJ_001,
+    _LESSON_LKSJ_SHANZHEN,
+    _LESSON_SQYQ_066,
+    _LESSON_SQYQ_084,
+    _LESSON_SQYQ_400,
+    _LESSON_TLYJ_136,
+    _LESSON_SQYQ_075,
+    *_LONG_GAME_LESSONS,
 ]
 
-CATEGORY_ORDER = ['开局棋理', '冷门奇兵', '基本杀法', '古谱残局']
+for _lesson in LESSONS:
+    _lesson['type'] = '全局' if _lesson['fen'] == START_FEN else '残局'
+
+CATEGORY_ORDER = ['开局棋理', '当头炮对屏风马', '冷门奇兵', '名局赏析', '基本杀法', '古谱残局']

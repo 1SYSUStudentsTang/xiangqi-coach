@@ -11,6 +11,7 @@ Coach.respond(text, game) 返回 Reply：
 import re
 
 import engine
+import ai_engine
 from rules import (RED, BLACK, DISPLAY, other, side_name, move_to_notation,
                    canon_notation, extract_move_token, extract_iccs, notation_style,
                    find_moves_by_notation, gen_legal_moves, in_check,
@@ -125,7 +126,7 @@ class Coach:
         return None
 
     def _run_root(self, game, time_limit=1.2, max_depth=6):
-        res = engine.Engine().search(game.board, game.turn, max_depth=max_depth, time_limit=time_limit)
+        res = ai_engine.search(game.board, game.turn, max_depth=max_depth, time_limit=time_limit)
         self.root_res = (game.board[:], game.turn, res)
         self.alt_exclude = set()
         return res
@@ -222,7 +223,13 @@ class Coach:
             return self._handle_adopt(game)
 
         # 12) 支招 / 提示
-        if re.search(r'(该.{0,5}(怎么走|走哪|走什么|下哪|下什么|如何走|怎么办)|该我|轮到我走|怎么走好|走哪步|走什么好|走哪一?步|推荐一?步|推荐一?下|推荐个|提示|支招|给.{0,2}建议|建议一?下|下一步|咋走|下哪步|有啥好棋|有什么好棋|有什么招|hint|帮我想想|给我出个主意|教教我|我怎么走|怎么下好|走什么|下什么好)', cmd):
+        if re.search(
+                r'(该.{0,6}(怎么走|怎么下|走哪|走什么|下哪|下什么|如何走|怎么办|走啥|下啥|怎么走好|怎么下好)'
+                r'|该我|轮到我走|轮到我下|怎么走好|怎么下好|怎么走比较|怎么下比较|怎么走更|怎么下更|怎么走最|怎么下最'
+                r'|走哪步|走哪一?步|走哪好|下哪步|下哪好|走什么好|下什么好|走啥好|下啥好|走啥|下啥'
+                r'|推荐一?步|推荐一?下|推荐个|给个?建议|给.{0,2}建议|建议一?下|有什么建议|有啥建议'
+                r'|提示|支招|下一步|咋走|咋下|有啥好棋|有什么好棋|有什么好步|有什么招|hint'
+                r'|帮我想想|给我出个主意|教教我|我怎么走|我怎么下|走什么|下什么)', cmd):
             return self._handle_hint(game)
 
         # 13) 对方威胁
@@ -451,7 +458,7 @@ class Coach:
         if not gen_legal_moves(after, opp):
             return MATE, None
         d = max(1, min(int(root_depth or 2), 6) - 1)
-        res2 = engine.Engine().search(after, opp, max_depth=d, time_limit=0.75)
+        res2 = ai_engine.search(after, opp, max_depth=d, time_limit=0.75)
         return -res2['score'], res2
 
     def _handle_move(self, game, mv):
@@ -473,7 +480,7 @@ class Coach:
             opp = other(side)
             after = apply_move(game.board, mv)
             if gen_legal_moves(after, opp):
-                res2 = engine.Engine().search(after, opp, max_depth=max(1, min(depth, 4) - 1),
+                res2 = ai_engine.search(after, opp, max_depth=max(1, min(depth, 4) - 1),
                                               time_limit=0.6)
         else:
             cand_score, res2 = self._eval_candidate(game, mv, depth)
@@ -538,7 +545,7 @@ class Coach:
         if not gen_legal_moves(after, side):
             how = '被将死' if in_check(after, side) else '困毙（无棋可走）'
             return Reply(f'【预演】如果对方走 {nota}（{act}），你会{how}！一定要提前防备这步。')
-        res = engine.Engine().search(after, side, max_depth=4, time_limit=0.9)
+        res = ai_engine.search(after, side, max_depth=4, time_limit=0.9)
         our_mv = res['move']
         our_nota = move_to_notation(after, our_mv, side)
         why = self._explain(after, side, our_mv, res['score'], short=True)
@@ -556,7 +563,7 @@ class Coach:
         opp = other(side)
         if game.in_check(side):
             return Reply(f'提醒：{side_name(side)}现在正被将军！眼前最要紧的是先应将（可以问我“我被将军了怎么办”）。')
-        res = engine.Engine().search(game.board, opp, max_depth=3, time_limit=0.8)
+        res = ai_engine.search(game.board, opp, max_depth=3, time_limit=0.8)
         mv = res['move']
         if mv is None:
             return Reply('对方已经没有棋可以走了。')
@@ -576,7 +583,7 @@ class Coach:
         if not gen_legal_moves(after, side):
             lines.append('这步很危险！你需要提前防守：可以先把帅/将的出路让开、拦住对方的棋子，或者抢先将军。')
             return Reply('\n'.join(lines))
-        res2 = engine.Engine().search(after, side, max_depth=3, time_limit=0.6)
+        res2 = ai_engine.search(after, side, max_depth=3, time_limit=0.6)
         reply_mv = res2['move']
         reply_nota = move_to_notation(after, reply_mv, side)
         why = self._explain(after, side, reply_mv, res2['score'], short=True)
@@ -588,7 +595,7 @@ class Coach:
 
     def _handle_eval(self, game):
         side = game.turn
-        res = engine.Engine().search(game.board, side, max_depth=4, time_limit=0.8)
+        res = ai_engine.search(game.board, side, max_depth=4, time_limit=0.8)
         sc = res['score']
         red_score = sc if side == RED else -sc
         lines = [f'【局面评估】{self._eval_phrase(red_score)}（红方视角评分 {red_score / 100:+.1f}，1.0 约等于一个兵的价值）。']
@@ -609,7 +616,7 @@ class Coach:
         legal = gen_legal_moves(game.board, side)
         if not legal:
             return Reply(f'{side_name(side)}被将军且无棋可走，这盘棋已经结束了。')
-        res = engine.Engine().search(game.board, side, max_depth=3, time_limit=0.6)
+        res = ai_engine.search(game.board, side, max_depth=3, time_limit=0.6)
         best = res['move']
         names = [move_to_notation(game.board, m, side) for m in legal]
         lines = [f'{side_name(side)}正在被将军，这一步必须先把帅/将保住（消将）。']
@@ -644,7 +651,7 @@ class Coach:
         side = game.turn
         hint = None
         try:
-            res = engine.Engine().search(game.board, side, max_depth=3, time_limit=0.6)
+            res = ai_engine.search(game.board, side, max_depth=3, time_limit=0.6)
             if res['move'] is not None:
                 hint = f'{move_to_notation(game.board, res["move"], side)}（本地快算推荐，仅供参考）'
         except Exception:
