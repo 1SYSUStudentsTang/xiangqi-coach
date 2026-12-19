@@ -11,7 +11,7 @@
 
 **方式 A：下载免安装版（Windows，无需 Python）**
 
-- 打开 [Releases](https://github.com/1SYSUStudentsTang/xiangqi-coach/releases)，下载 `象棋助手.exe`，双击运行即可。
+- 打开 [Releases](https://github.com/1SYSUStudentsTang/xiangqi-coach/releases)，下载 `xiangqi-coach-v1.1.0-windows-x64.exe`（即象棋助手，Windows 64 位免安装版），双击运行即可。
 
 **方式 B：从源码运行（Windows + Python 3.9 及以上，自带 tkinter）**
 
