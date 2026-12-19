@@ -202,20 +202,117 @@ class TestGame(unittest.TestCase):
         self.assertEqual(g.turn, BLACK)
         self.assertEqual(c.turn, RED)
 
-    def test_threefold_repetition(self):
-        g = Game('5k3/9/9/9/9/9/9/9/9/3K5 w')
-        cycle = [(9, 3, 8, 3), (0, 5, 1, 5), (8, 3, 9, 3), (1, 5, 0, 5)]
-        for mv in cycle:
+    def test_threefold_repetition_draw(self):
+        # 一将多闲的循环（红车先将一着再闲着游走）→ 三次重复判和
+        g = Game('4k4/9/9/9/9/9/9/9/2R6/5K3 w')
+        cyc = [(8, 2, 8, 4), (0, 4, 0, 3), (8, 4, 8, 0), (0, 3, 0, 4),
+               (8, 0, 8, 1), (0, 4, 0, 3), (8, 1, 8, 2), (0, 3, 0, 4)]
+        for mv in cyc:
             g.make_move(mv)
         self.assertIsNone(g.result())
-        for mv in cycle:
+        self.assertEqual(g.repetition_status()['count'], 2)
+        self.assertIsNone(g.repetition_status()['warning_side'])
+        for mv in cyc:
             g.make_move(mv)
         r = g.result()
         self.assertIsNotNone(r)
         self.assertIsNone(r['winner'])
+        self.assertEqual(r['reason'], '三次重复局面')
         self.assertIn('和棋', r['text'])
         g.undo()
         self.assertIsNone(g.result())
+
+    def test_perpetual_check_loses(self):
+        # 红车循环长将、黑将左右闪 → 同一局面第 3 次出现时长将方（红）判负
+        g = Game('4k4/9/9/9/9/9/9/9/2R6/5K3 w')
+        seq = [(8, 2, 8, 4), (0, 4, 0, 3), (8, 4, 8, 3), (0, 3, 0, 4),
+               (8, 3, 8, 4), (0, 4, 0, 3), (8, 4, 8, 3), (0, 3, 0, 4)]
+        for mv in seq:
+            g.make_move(mv)
+            self.assertIsNone(g.result())
+        # 第 5 着（车六平五）后局面第 2 次出现：提示长将风险方为红方
+        self.assertEqual(g.repetition_status()['count'], 2)
+        self.assertEqual(g.repetition_status()['warning_side'], RED)
+        g.make_move((8, 3, 8, 4))  # 第 3 次出现同一局面（红车又将军）
+        r = g.result()
+        self.assertEqual(r['winner'], BLACK)
+        self.assertEqual(r['reason'], '长将判负')
+        self.assertEqual(r['text'], '黑方胜（红方长将判负）')
+        g.undo()
+        self.assertIsNone(g.result())
+
+    def test_perpetual_check_loses_black_side(self):
+        # 黑车循环长将红帅，对称验证
+        g = Game('5k3/9/9/9/9/9/9/3r5/9/4K4 b')
+        cyc = [(7, 3, 7, 4), (9, 4, 9, 3), (7, 4, 7, 3), (9, 3, 9, 4)]
+        for mv in cyc:
+            g.make_move(mv)
+        self.assertIsNone(g.result())
+        self.assertEqual(g.repetition_status()['count'], 2)
+        self.assertEqual(g.repetition_status()['warning_side'], BLACK)
+        for mv in cyc[:2]:
+            g.make_move(mv)
+        self.assertIsNone(g.result())
+        g.make_move(cyc[2])
+        self.assertIsNone(g.result())
+        g.make_move(cyc[3])  # 第 3 次回到初始局面
+        r = g.result()
+        self.assertEqual(r['winner'], RED)
+        self.assertEqual(r['reason'], '长将判负')
+        self.assertEqual(r['text'], '红方胜（黑方长将判负）')
+
+    def test_natural_limit_60_rounds(self):
+        g = Game('4k4/8r/9/9/9/4P4/9/9/R8/4K4 w')
+        g.quiet_plies = 119
+        g.make_move((8, 0, 8, 1))           # 不吃子的一步
+        self.assertEqual(g.quiet_plies, 120)
+        r = g.result()
+        self.assertIsNotNone(r)
+        self.assertIsNone(r['winner'])
+        self.assertEqual(r['reason'], '自然限着')
+        self.assertIn('60回合', r['text'])
+        # 悔棋恢复计数
+        g.undo()
+        self.assertEqual(g.quiet_plies, 119)
+        self.assertIsNone(g.result())
+        # 吃子清零
+        g2 = Game('4k4/8r/9/9/9/4P4/9/9/8R/4K4 w')
+        g2.quiet_plies = 119
+        g2.make_move((8, 8, 1, 8))          # 车吃车
+        self.assertEqual(g2.quiet_plies, 0)
+        self.assertIsNone(g2.result())
+
+    def test_no_attacking_pieces_draw(self):
+        g = Game('2bakab2/9/9/9/9/9/9/9/9/2BAKAB2 w')
+        r = g.result()
+        self.assertIsNone(r['winner'])
+        self.assertEqual(r['reason'], '双方无取胜可能')
+        self.assertIn('和棋', r['text'])
+
+    def test_agree_draw_and_resign(self):
+        g = Game()
+        g.agree_draw()
+        r = g.result()
+        self.assertIsNone(r['winner'])
+        self.assertEqual(r['reason'], '双方同意作和')
+        g2 = Game()
+        g2.resign(RED)
+        r2 = g2.result()
+        self.assertEqual(r2['winner'], BLACK)
+        self.assertEqual(r2['reason'], '认输')
+        self.assertEqual(r2['text'], '黑方胜（红方认输）')
+        # 已结束的局面再操作无效
+        g2.agree_draw()
+        self.assertEqual(g2.result()['reason'], '认输')
+
+    def test_preview_does_not_mutate(self):
+        g = Game()
+        fen0 = g.fen()
+        g2 = g.preview((7, 7, 7, 4))
+        self.assertEqual(g.fen(), fen0)
+        self.assertEqual(len(g.history), 0)
+        self.assertEqual(len(g2.history), 1)
+        self.assertEqual(g.repetition_status()['count'], 1)
 
 
 class TestEngine(unittest.TestCase):
@@ -355,6 +452,28 @@ class TestCoach(unittest.TestCase):
         self.assertEqual(r.action, ('play', (6, 2, 5, 2)))
 
 
+    def test_rules_and_draw_resign_commands(self):
+        g = Game()
+        c = Coach()
+        r = c.respond('长将规则是什么', g)
+        self.assertIn('长将', r.text)
+        self.assertIn('自然限着', r.text)
+        r = c.respond('求和', g)
+        self.assertEqual(r.action, ('offer_draw',))
+        r = c.respond('认输', g)
+        self.assertEqual(r.action, ('resign',))
+
+    def test_self_loss_detection_for_hint(self):
+        # 红车循环长将走到第 2 轮：变着（闲着）没事；再走车六平五就会形成长将循环
+        g = Game('4k4/9/9/9/9/9/9/9/2R6/5K3 w')
+        for mv in [(8, 2, 8, 4), (0, 4, 0, 3), (8, 4, 8, 3), (0, 3, 0, 4)]:
+            g.make_move(mv)
+        c = Coach()
+        c.human_sides = {RED}
+        self.assertFalse(c._self_loss(g, (8, 3, 8, 2)))
+        self.assertTrue(c._self_loss(g, (8, 3, 8, 4)))
+
+
 class TestLLM(unittest.TestCase):
     def test_config_and_share_text(self):
         g = Game()
@@ -404,6 +523,116 @@ class TestLLM(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class TestLessons(unittest.TestCase):
+    def test_catalog_structure(self):
+        from lesson_data import LESSONS
+        self.assertEqual(len(LESSONS), 20)
+        cats = {}
+        ids = set()
+        for ls in LESSONS:
+            cats[ls['category']] = cats.get(ls['category'], 0) + 1
+            for k in ('id', 'title', 'category', 'source', 'fen', 'intro', 'main'):
+                self.assertIn(k, ls)
+            self.assertNotIn(ls['id'], ids)
+            ids.add(ls['id'])
+            self.assertTrue(ls['main'])
+            for n in ls['main']:
+                self.assertTrue(n.get('comment'))
+        self.assertEqual(cats, {'开局棋理': 4, '冷门奇兵': 6, '基本杀法': 2, '古谱残局': 8})
+
+    def test_all_moves_legal_and_expected_results(self):
+        from lesson_data import LESSONS
+        from lesson import resolve_move
+        from game import Game
+
+        def walk(ls, prefix, nodes, depth=0):
+            for i, node in enumerate(nodes):
+                for var in node.get('variations', []):
+                    g = Game(ls['fen'])
+                    for m in prefix + [x['move'] for x in nodes[:i]]:
+                        g.make_move(resolve_move(g, m))
+                    for vn in var['moves']:
+                        self.assertTrue(vn.get('comment'), (ls['id'], var['name']))
+                        g.make_move(resolve_move(g, vn['move']))
+                    if var.get('expect'):
+                        r = g.result()
+                        self.assertIsNotNone(r, (ls['id'], var['name']))
+                        self.assertEqual(r['winner'], var['expect']['winner'])
+                        self.assertEqual(r['reason'], var['expect']['reason'])
+                    walk(ls, prefix + [x['move'] for x in nodes[:i]], var['moves'], depth + 1)
+
+        for ls in LESSONS:
+            g = Game(ls['fen'])
+            for node in ls['main']:
+                self.assertTrue(node.get('comment'))
+                g.make_move(resolve_move(g, node['move']))
+            if ls.get('expect'):
+                r = g.result()
+                self.assertIsNotNone(r, ls['id'])
+                self.assertEqual(r['winner'], ls['expect']['winner'])
+                self.assertEqual(r['reason'], ls['expect']['reason'])
+            walk(ls, [], ls['main'])
+
+    def test_session_navigation_and_variations(self):
+        from lesson_data import LESSONS
+        from lesson import LessonSession
+        ls = LESSONS[0]
+        s = LessonSession(ls)
+        self.assertEqual(s.idx, 0)
+        self.assertTrue(s.can_next())
+        self.assertFalse(s.can_prev())
+        fen0 = s.current_fen()
+        s.next_node()
+        self.assertEqual(s.idx, 1)
+        self.assertNotEqual(s.current_fen(), fen0)
+        self.assertIn('炮二平五', s.record_lines())
+        self.assertTrue(s.prev_node())
+        self.assertEqual(s.current_fen(), fen0)
+        # 走到 7...马7退8（主线第 14 着）之前
+        for _ in range(13):
+            s.next_node()
+        self.assertEqual(s.idx, 13)
+        vs = s.available_variations()
+        self.assertEqual(len(vs), 1)
+        self.assertIn('炮2退2', vs[0]['name'])
+        nhist = len(s.game.history)
+        s.enter_variation(0)
+        self.assertTrue(s.is_variation())
+        self.assertEqual(s.idx, 0)
+        self.assertEqual(len(s.game.history), nhist)   # 进入变式时棋盘不变
+        self.assertIn('变式', s.line_label)
+        self.assertEqual(s.available_variations(), [])
+        self.assertEqual(s.next_node()['notation'], '炮2退2')
+        self.assertEqual(s.idx, 1)
+        self.assertTrue(s.can_prev())
+        self.assertTrue(s.prev_node())
+        self.assertEqual(s.idx, 0)
+        self.assertTrue(s.exit_variation())
+        self.assertFalse(s.is_variation())
+        self.assertEqual(s.idx, 13)
+        self.assertEqual(s.line_label, '主线')
+        s.goto_end()
+        self.assertFalse(s.can_next())
+        self.assertEqual(s.game.result()['reason'], '将死')
+        self.assertIn('【本课结束】', s.current_comment())
+        s.goto_start()
+        self.assertEqual(s.idx, 0)
+        self.assertEqual(s.current_fen(), fen0)
+
+    def test_session_practice_fen_and_other_lessons(self):
+        from lesson_data import LESSONS
+        from lesson import LessonSession
+        from game import Game
+        for ls in LESSONS:
+            s = LessonSession(ls)
+            s.next_node()
+            fen = s.current_fen()
+            g = Game(fen)
+            self.assertEqual(g.fen(), fen)
+            self.assertIn('回合', s.current_header())
+            self.assertTrue(s.current_comment())
 
 
 if __name__ == '__main__':

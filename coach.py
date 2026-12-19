@@ -24,7 +24,8 @@ HELP_TEXT = """我可以这样帮你：
 • “对方有什么威胁”：提醒你对方想干什么，“如果对方走马8进7”还能帮你预演；
 • “局势怎么样”：评估当前局面；“我被将军了怎么办”：告诉你如何应将；
 • “马怎么走”：讲棋子走法规则；“为什么”：解释我刚才推荐的理由；
-• “悔棋”“重来”：回退一步 / 重新开局。
+• “悔棋”“重来”：回退一步 / 重新开局；
+• “求和”“认输”：申请和棋或认输；说“长将规则”可看和棋 / 长将判罚说明。
 也可以直接点棋盘走子；点“复制局面”可以把局面复制出来发给 AI 深入讨论。"""
 
 FALLBACK_TEXT = """这句我没太听懂。可以试试这样跟我说：
@@ -33,6 +34,15 @@ FALLBACK_TEXT = """这句我没太听懂。可以试试这样跟我说：
 • “走” / “听你的” / “换一个” —— 落子或换方案
 • “局势” / “对方有什么威胁” / “悔棋” / “重来”
 也可以直接点棋盘走子，或者回复“帮助”看全部用法。"""
+
+RULES_TEXT = """按《象棋竞赛规则（2020版）》的简化标准：
+• 将死、困毙、认输：判负；
+• 长将：同一局面第 3 次出现时，若循环中只有一方每一步都在将军、对方一步都没将军，长将方判负；
+  若双方都一直将军，或只是一将一闲、双方闲着重复等，则判和棋（三次重复局面）；
+• 自然限着：连续 60 回合（双方各走 60 着，共 120 着）都没有吃子，自动判和；
+• 双方都没有车、马、炮、兵/卒（只剩将帅、士、相/象），判和（双方均无取胜可能）；
+• 双方同意作和：和棋（说“求和”或点“求和”按钮）。
+说明：长捉、长杀、一将一捉、一将一杀等复杂“棋例”暂不自动判决，出现三次重复时按和棋处理。"""
 
 PIECE_RULES = [
     (('车', '車', '俥'), '车（車）：横、竖走直线，格数不限，不能越子；吃子和走法一样。'),
@@ -157,6 +167,12 @@ class Coach:
         if game.result():
             return Reply(f'这盘棋已经结束：{game.result()["text"]}。想继续的话回复“新局”或点“新局”按钮重新开始，也可以回复“悔棋”退回上一步复盘。')
 
+        # 求和 / 认输
+        if re.fullmatch(r'(求和|提和|提议和棋|求和吧|请求和棋|和棋吧|和了吧|求个和)', cmd):
+            return Reply('', action=('offer_draw',))
+        if re.fullmatch(r'(认输|我认输|投降|我投降|投子认负|认负)', cmd):
+            return Reply('', action=('resign',))
+
         # 4) 寒暄
         if cmd in ('你好', '在吗', 'hi', 'hello', '嗨', '哈喽', '教练', '教练你好', '在不在', '早上好', '晚上好'):
             return Reply('在的！点棋盘走子，或者直接打字告诉我你想走哪一步，比如“炮二平五”，我帮你分析；不知道走什么就问我“该我走什么”。')
@@ -178,6 +194,11 @@ class Coach:
         alias_reply = self._try_alias(game, cmd)
         if alias_reply is not None:
             return alias_reply
+
+
+        # 规则说明：长将、自然限着、和棋规则等
+        if re.search(r'(长将|自然限着|六十回合|60回合|和棋.{0,2}规则|规则是什么|比赛规则|行棋规则|正式规则|和棋规则)', cmd):
+            return Reply(RULES_TEXT)
 
         # 7) 棋子走法规则
         if re.search(r'(马|馬|车|車|炮|砲|相|象|仕|士|帅|帥|将|將|兵|卒).{0,3}(怎么走|怎么吃|怎么走法|走法|规则|能吃|怎么移动|怎么动|威力)', cmd):
@@ -242,6 +263,37 @@ class Coach:
         nota = move_to_notation(game.board, mv, side)
         return Reply(f'好，就下 {nota}。', action=('play', mv), highlight=mv, kind=self.proposal_kind)
 
+    def _self_loss(self, game, mv):
+        """试走 mv 后是否会让走棋方立即判负（如长将判负），或再循环一次就形成己方长将。"""
+        side = game.turn
+        try:
+            g2 = game.preview(mv)
+        except Exception:
+            return False
+        r = g2.result()
+        if r is not None:
+            return r.get('winner') == other(side)
+        rs = g2.repetition_status()
+        return rs['count'] >= 2 and rs['long_side'] == side
+
+    def _choose_hint(self, game, res):
+        """从根搜索 scores 里挑第一个不会让己方因长将等立即判负的着法。"""
+        best = res.get('move')
+        best_score = res.get('score')
+        if best is None:
+            return None, None
+        scores = res.get('scores') or []
+        pick = None
+        for mv, _sc in scores:
+            if self._self_loss(game, mv):
+                continue
+            pick = mv
+            break
+        if pick is None or pick == best:
+            return best, best_score
+        sc, _res2 = self._eval_candidate(game, pick, res.get('depth') or 2)
+        return pick, sc
+
     def _handle_hint(self, game):
         side = game.turn
         if side not in self.human_sides:
@@ -251,10 +303,13 @@ class Coach:
         if best is None:
             return Reply('这盘棋已经结束啦，点“新局”再来一盘吧。')
         score = res['score']
+        best, score = self._choose_hint(game, res)
         nota = move_to_notation(game.board, best, side)
         why = self._explain(game.board, side, best, score)
         alts = []
         for mv, _sc in res['scores'][1:4]:
+            if self._self_loss(game, mv):
+                continue
             try:
                 n = move_to_notation(game.board, mv, side)
             except Exception:
@@ -280,15 +335,18 @@ class Coach:
         best = res['move']
         if best is None:
             return Reply('这盘棋已经结束啦，点“新局”再来一盘吧。')
+        best, score = self._choose_hint(game, res)
         nota = move_to_notation(game.board, best, side)
-        why = self._explain(game.board, side, best, res['score'], short=True)
+        why = self._explain(game.board, side, best, score, short=True)
         self._set_proposal(best, 'hint')
-        self.last_explain = f'我推荐 {nota}（{self._score_text(res["score"], side)}）：{why}。'
-        lines = [f'好，听我的：{nota}（{self._score_text(res["score"], side)}）。', f'{why}。']
+        self.last_explain = f'我推荐 {nota}（{self._score_text(score, side)}）：{why}。'
+        lines = [f'好，听我的：{nota}（{self._score_text(score, side)}）。', f'{why}。']
         scores = res['scores']
         if len(scores) > 1:
             alts = []
             for mv, _sc in scores[1:3]:
+                if mv == best or self._self_loss(game, mv):
+                    continue
                 try:
                     n = move_to_notation(game.board, mv, side)
                 except Exception:
@@ -308,7 +366,7 @@ class Coach:
             return Reply('我还没给你出主意呢。先问我“该我走什么”，我再给你几个选择。')
         mv = None
         for cand, _sc in res['scores']:
-            if cand not in self.alt_exclude:
+            if cand not in self.alt_exclude and not self._self_loss(game, cand):
                 mv = cand
                 break
         if mv is None:

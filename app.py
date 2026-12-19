@@ -12,9 +12,13 @@ import random
 import threading
 import queue
 import tkinter as tk
-from tkinter import ttk, font as tkfont
+from tkinter import ttk, messagebox, font as tkfont
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, 'frozen', False):
+    # PyInstaller 打包后：__file__ 在临时解包目录，配置与日志应放在 exe 同目录
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
@@ -93,8 +97,8 @@ class XiangqiApp:
         self.root = root
         root.title('中国象棋 · AI 陪练')
         root.configure(bg=C_BG_DARK)
-        root.geometry('1100x710')
-        root.minsize(1020, 660)
+        root.geometry('1200x740')
+        root.minsize(1100, 690)
 
         self.ui_font = pick_font(root, ['微软雅黑', 'Microsoft YaHei', '黑体', 'SimHei'])
         self.piece_font = pick_font(root, ['楷体', 'KaiTi', '华文楷体', 'STKaiti', '微软雅黑'])
@@ -124,6 +128,9 @@ class XiangqiApp:
         self.ai_start_time = 0.0
         self._anim_timer = None
         self._pending_timer = None
+        self._warned_keys = set()     # 已提醒过长将风险的“局面+方”
+        self.lesson_view = None        # 棋谱学堂视图（首次进入时创建）
+        self.current_view = None
 
         self._setup_style()
         self._build_ui()
@@ -139,6 +146,7 @@ class XiangqiApp:
         self._welcome()
         self.root.after(60, self._poll_queue)
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
+        self._show_view('home')       # 启动先显示首页：学棋谱 / 人机对战
 
     # ==================================================================
     # 界面搭建
@@ -155,8 +163,7 @@ class XiangqiApp:
         style.configure('Vertical.TScrollbar', arrowsize=12)
 
     def _build_ui(self):
-        main = tk.Frame(self.root, bg=C_BG_DARK)
-        main.pack(fill='both', expand=True, padx=10, pady=10)
+        self.game_view = main = tk.Frame(self.root, bg=C_BG_DARK)
         main.columnconfigure(0, weight=0)
         main.columnconfigure(1, weight=1)
         main.rowconfigure(0, weight=1)
@@ -213,16 +220,19 @@ class XiangqiApp:
         # 控制栏（第二行：新局 / 悔棋 / 音效 / AI设置）
         actions = tk.Frame(right, bg=C_PANEL)
         actions.grid(row=2, column=0, sticky='ew', padx=10, pady=(2, 2))
-        ttk.Button(actions, text='新局', command=self._on_new_click, width=6).pack(side='left', padx=2)
-        ttk.Button(actions, text='悔棋', command=lambda: self._do_undo(True), width=6).pack(side='left', padx=2)
+        ttk.Button(actions, text='首页', command=self._show_home, width=4).pack(side='left', padx=1)
+        ttk.Button(actions, text='新局', command=self._on_new_click, width=5).pack(side='left', padx=1)
+        ttk.Button(actions, text='悔棋', command=lambda: self._do_undo(True), width=5).pack(side='left', padx=1)
         self.sound_var = tk.BooleanVar(value=bool(self.sound.enabled))
         self.sound_chk = tk.Checkbutton(actions, text='音效', variable=self.sound_var,
                                         command=self._on_sound_toggle, font=(self.ui_font, 9),
                                         bg=C_PANEL, fg='#4A3F32', activebackground=C_PANEL,
                                         activeforeground='#4A3F32', selectcolor='#FFFDF8',
                                         highlightthickness=0, bd=0, padx=2, cursor='hand2')
-        self.sound_chk.pack(side='left', padx=(8, 2))
-        ttk.Button(actions, text='AI设置', command=self._open_settings, width=8).pack(side='right', padx=2)
+        self.sound_chk.pack(side='left', padx=(5, 2))
+        ttk.Button(actions, text='求和', command=self._on_draw_offer, width=4).pack(side='left', padx=1)
+        ttk.Button(actions, text='认输', command=self._on_resign, width=4).pack(side='left', padx=1)
+        ttk.Button(actions, text='AI设置', command=self._open_settings, width=7).pack(side='right', padx=1)
 
         # 聊天区
         chat_wrap = tk.Frame(right, bg=C_PANEL)
@@ -250,9 +260,10 @@ class XiangqiApp:
             ('分析局面', lambda: self._send_text('分析局面')),
             ('对方威胁', lambda: self._send_text('对方有什么威胁')),
             ('复制局面', self._copy_position),
+            ('学棋谱', self._open_lessons),
         ]
         for text, cmd in quick_buttons:
-            ttk.Button(quick, text=text, command=cmd, width=9).pack(side='left', padx=2)
+            ttk.Button(quick, text=text, command=cmd, width=8).pack(side='left', padx=1)
 
         # 输入区
         inp = tk.Frame(right, bg=C_PANEL)
@@ -268,6 +279,122 @@ class XiangqiApp:
         tip = tk.Label(inp, text='可以这样说：炮二平五好不好 · 该我走什么 · 走 · 听你的 · 悔棋',
                        font=(self.ui_font, 8), bg=C_PANEL, fg='#94846E', anchor='w')
         tip.grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
+
+        self._build_home()
+
+    # ==================================================================
+    # 首页（入口选择：学棋谱 / 人机对战）
+    # ==================================================================
+    def _build_home(self):
+        self.home_view = tk.Frame(self.root, bg=C_BG_DARK)
+        wrap = tk.Frame(self.home_view, bg=C_BG_DARK)
+        wrap.place(relx=0.5, rely=0.47, anchor='center')
+        tk.Label(wrap, text='中国象棋 · AI 陪练', font=(self.piece_font, 34, 'bold'),
+                 bg=C_BG_DARK, fg='#F7E7C6').pack()
+        tk.Label(wrap, text='学棋谱  ·  人机对战  ·  边下边问', font=(self.ui_font, 12),
+                 bg=C_BG_DARK, fg='#C9B79A').pack(pady=(6, 26))
+        cards = tk.Frame(wrap, bg=C_BG_DARK)
+        cards.pack()
+        self._make_home_card(
+            cards, '谱', '学棋谱',
+            ['20 课：古谱 + 冷门奇兵（铁滑车·敢死炮等）',
+             '开局棋理 · 冷门奇兵 · 基本杀法 · 古谱残局',
+             '主线 + 变式 + 逐步讲解，边看边学棋理'],
+            '进入棋谱学堂', self._open_lessons)
+        self._make_home_card(
+            cards, '弈', '人机对战',
+            ['和电脑下棋，随时问教练“该我走什么”',
+             '落子前先问：“炮二平五行不行？”',
+             '可切换执红 / 执黑 / 双人对弈、难度与节奏'],
+            '开始对弈', self._enter_play_from_home, left_gap=28)
+        tk.Label(wrap, text='点击卡片进入 · 对局和课堂中随时可以点“首页 / 返回首页”回来',
+                 font=(self.ui_font, 9), bg=C_BG_DARK, fg='#B7A58C').pack(pady=(22, 0))
+
+    def _make_home_card(self, parent, glyph, title, desc_lines, action_text, command, left_gap=0):
+        border = '#6B5440'
+        hover = '#C9A45C'
+        normal_bg = '#2E251C'
+        hover_bg = '#3A2F23'
+        card = tk.Frame(parent, bg=normal_bg, highlightbackground=border, highlightthickness=2,
+                        width=366, height=292)
+        card.pack(side='left', padx=(left_gap, 0))
+        card.pack_propagate(False)
+        inner = tk.Frame(card, bg=normal_bg)
+        inner.place(relx=0.5, rely=0.5, anchor='center')
+        glyph_lbl = tk.Label(inner, text=glyph, font=(self.piece_font, 44, 'bold'),
+                             bg=normal_bg, fg='#E3B566')
+        glyph_lbl.pack()
+        title_lbl = tk.Label(inner, text=title, font=(self.ui_font, 19, 'bold'),
+                             bg=normal_bg, fg='#FFF3DC')
+        title_lbl.pack(pady=(2, 8))
+        desc_lbls = []
+        for line in desc_lines:
+            lbl = tk.Label(inner, text=line, font=(self.ui_font, 9), bg=normal_bg, fg='#E6D6BC')
+            lbl.pack(pady=1)
+            desc_lbls.append(lbl)
+        action = tk.Label(inner, text=action_text + '  ›', font=(self.ui_font, 11, 'bold'),
+                          bg=normal_bg, fg='#E3B566')
+        action.pack(pady=(14, 0))
+        widgets = [card, inner, glyph_lbl, title_lbl, action] + desc_lbls
+
+        def on_enter(_e=None):
+            for w in widgets:
+                w.configure(bg=hover_bg)
+            card.configure(highlightbackground=hover)
+            action.configure(fg='#FFD27D')
+
+        def on_leave(_e=None):
+            for w in widgets:
+                w.configure(bg=normal_bg)
+            card.configure(highlightbackground=border)
+            action.configure(fg='#E3B566')
+
+        for w in widgets:
+            w.configure(cursor='hand2')
+            w.bind('<Button-1>', lambda _e: command())
+            w.bind('<Enter>', on_enter)
+            w.bind('<Leave>', on_leave)
+        return card
+
+    def _show_view(self, name):
+        """切换主窗口视图：home（首页）/ game（对弈）/ lesson（棋谱学堂）。"""
+        if self.lesson_view is not None:
+            self.lesson_view.on_hide()
+        self.home_view.pack_forget()
+        self.game_view.pack_forget()
+        if self.lesson_view is not None:
+            self.lesson_view.pack_forget()
+        if name == 'game':
+            self.game_view.pack(fill='both', expand=True, padx=10, pady=10)
+            self.root.title('中国象棋 · AI 陪练')
+            self._redraw()
+            self._update_status()
+        elif name == 'lesson' and self.lesson_view is not None:
+            self.lesson_view.pack(fill='both', expand=True)
+            self.root.title('棋谱学堂 · 中国象棋 AI 陪练')
+            self.lesson_view.on_show()
+        else:
+            name = 'home'
+            self.home_view.pack(fill='both', expand=True)
+            self.root.title('中国象棋 · AI 陪练')
+        self.current_view = name
+
+    def _show_home(self):
+        self._show_view('home')
+
+    def _enter_play_from_home(self):
+        """首页点“人机对战”：进入对弈界面（进行中的对局继续；已结束或双人模式则开新局）。"""
+        if self.mode_key == 'pvp':
+            self.mode_var.set(MODE_OPTIONS[0])
+            self.mode_key, hs = MODE_KEYS[MODE_OPTIONS[0]]
+            self.human_sides = set(hs)
+            self.coach.human_sides = set(hs)
+        self._show_view('game')
+        if self.game.result() is not None:
+            self._new_game(silent=False)
+        self._update_status()
+        if self._is_ai_turn() and not self.ai_thinking:
+            self._start_ai()
 
     # ==================================================================
     # 聊天与状态
@@ -288,7 +415,7 @@ class XiangqiApp:
                   '• 走之前可以先问我：“炮二平五行不行？”我会告诉你这步好不好、更好的走法是什么；\n'
                   '• 不知道走什么就问我：“该我走什么”；\n'
                   '• 回复“走”按刚才说好的那步落子，“听你的”让我替你选，“换一个”换方案，“悔棋”“重来”随时可用；\n'
-                  '• 也可以问“现在局势怎么样”“对方有什么威胁”，或者直接点左边的棋子和右边按钮；\n'
+                  '• 也可以问“现在局势怎么样”“对方有什么威胁”，或者直接点左边的棋子和右边按钮；点“首页”可回到主菜单选“学棋谱 / 人机对战”；\n'
                   '• 落子有滑行动画、吃子特效和音效，电脑落子前会先停一下让你看清；觉得太快或太慢，可以在上面调“节奏”（快 / 标准 / 慢），音效可随时勾选开关。')
 
     def _set_input_enabled(self, enabled):
@@ -643,6 +770,7 @@ class XiangqiApp:
                 self.chat('warn', f'将军！{side_name(game.turn)}必须应将。')
             if self._is_ai_turn() and not self.ai_thinking:
                 self._start_ai()  # 人类这步播完，电脑才开始想（动画期间不抢 CPU）
+        self._check_repetition_warning()
         self._maybe_play_pending_ai()
         self._update_status()
 
@@ -834,6 +962,7 @@ class XiangqiApp:
         board = game.board[:]
         level = self.level
         max_depth, tl = LEVEL_PARAMS[level]
+        snapshot = game.clone()
         self.ai_thinking = True
         self.ai_start_time = time.perf_counter()  # 用于“最短思考/展示时间”
         self.pending_ai = None
@@ -844,20 +973,56 @@ class XiangqiApp:
             try:
                 res = engine.Engine().search(board, side, max_depth=max_depth, time_limit=tl)
                 mv = res['move']
-                if (mv is not None and level == '入门' and res['scores']):
-                    top = res['scores']
-                    best_sc = top[0][1]
-                    pool = [m for m, s in top[:3] if best_sc - s <= 60]
-                    if pool:
-                        mv = random.choice(pool)
+                scores = res.get('scores') or []
+                # 只保留不会让自己立刻判负（如长将判负）或再循环就成己方长将的着法
+                safe = [(m, sc) for m, sc in scores if self._ai_move_is_safe(snapshot, m, side)[0]]
+                if safe:
+                    if level == '入门':
+                        best_sc = safe[0][1]
+                        pool = [m for m, ss in safe[:3] if best_sc - ss <= 60]
+                        mv = random.choice(pool) if pool else safe[0][0]
+                    else:
+                        mv = safe[0][0]
                 self.q.put(('ai', ver, mv))
             except Exception as e:  # pragma: no cover
                 self.q.put(('ai_error', ver, str(e)))
 
         threading.Thread(target=work, daemon=True).start()
 
+    @staticmethod
+    def _ai_move_is_safe(snapshot, mv, side):
+        '''电脑选着：避开走完自己立即判负、或再循环就形成己方长将的着法。'''
+        try:
+            g2 = snapshot.preview(mv)
+        except Exception:
+            return False, None
+        r = g2.result()
+        if r is not None:
+            return (r.get('winner') != other(side)), r
+        rs = g2.repetition_status()
+        if rs['count'] >= 2 and rs['long_side'] == side:
+            return False, None
+        return True, None
+
     def _do_undo(self, announce=True):
         game = self.game
+        if game.agreed_draw or game.resigned_by is not None:
+            game.agreed_draw = False
+            game.resigned_by = None
+            self.version += 1
+            self.ai_thinking = False
+            self._cancel_animations()
+            self.banner = None
+            self._clear_selection()
+            self.hint = None
+            self.coach.on_position_changed()
+            if announce:
+                self.chat('sys', '已取消认输 / 和棋约定，继续对局。')
+            self._redraw()
+            if self._is_ai_turn():
+                self._start_ai()
+            self._update_status()
+            return
         if not game.history:
             self.chat('sys', '现在还是开局，没有棋可以悔。')
             return
@@ -885,6 +1050,7 @@ class XiangqiApp:
         self.version += 1
         self.ai_thinking = False
         self._cancel_animations()
+        self._warned_keys.clear()
         self.banner = None
         self._clear_selection()
         self.hint = None
@@ -953,6 +1119,10 @@ class XiangqiApp:
             self._do_undo(True)
         elif name == 'new':
             self._new_game(silent=False)
+        elif name == 'offer_draw':
+            self._on_draw_offer()
+        elif name == 'resign':
+            self._on_resign()
 
     def _poll_queue(self):
         try:
@@ -1021,8 +1191,143 @@ class XiangqiApp:
     # ==================================================================
     # 顶部按钮与设置
     # ==================================================================
+    def _open_lessons(self):
+        """进入“棋谱学堂”视图（20 课：4 开局 + 6 冷门 + 2 杀法 + 8 古谱残局）。"""
+        if self.lesson_view is None:
+            import lesson
+            self.lesson_view = lesson.LessonView(self.root, on_play=self._play_from_lesson,
+                                                 on_home=self._show_home)
+        self._show_view('lesson')
+
+    def _play_from_lesson(self, fen, title=''):
+        self._show_view('game')
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
+        self.start_from_position(fen, title)
+
+    def start_from_position(self, fen, title=''):
+        """从指定 FEN 局面开一局（棋谱学堂「用当前局面和电脑练」）：你执轮到走棋的一方。"""
+        try:
+            game = Game(fen)
+        except Exception as e:
+            self.chat('warn', f'载入局面失败：{e}')
+            return
+        side = game.turn
+        if side == RED:
+            opt, key = MODE_OPTIONS[0], 'red_ai'
+        else:
+            opt, key = MODE_OPTIONS[1], 'black_ai'
+        self.mode_var.set(opt)
+        self.mode_key = key
+        self.human_sides = {side}
+        self.coach.human_sides = {side}
+        self._cancel_animations()
+        self.ai_thinking = False
+        self.version += 1
+        self._warned_keys.clear()
+        self.banner = None
+        self._clear_selection()
+        self.hint = None
+        self.game = game
+        self.coach.on_position_changed()
+        self._redraw()
+        label = f'：{title}' if title else ''
+        self.chat('sys', f'已从棋谱载入局面{label}。你执{side_name(side)}，轮到{side_name(side)}走；'
+                         f'可以直接点棋子走，或问我“该我走什么”。')
+        self._update_status()
+        if self._is_ai_turn():
+            self._start_ai()
+
     def _on_new_click(self):
         self._new_game(silent=False)
+
+    def _check_repetition_warning(self):
+        """同一局面第 2 次出现、再循环就成单方长将时，提醒将要被判负的一方变着。"""
+        game = self.game
+        if game.result():
+            return
+        rs = game.repetition_status()
+        ws = rs.get('warning_side')
+        if ws is None or rs.get('count') != 2:
+            return
+        if ws not in self.human_sides:
+            return  # 电脑的长将风险由它自己选着时避开
+        key = f'{game.position_key()}|{ws}|2'
+        if key in self._warned_keys:
+            return
+        self._warned_keys.add(key)
+        self.chat('warn', f'注意：{side_name(ws)}已经进入循环将军，继续不变着将被判“长将负”，请及时变着（换别的走法）。')
+
+    def _finish_draw_agreement(self, note=''):
+        game = self.game
+        if game.result():
+            return
+        self._cancel_animations()
+        self.ai_thinking = False
+        self.version += 1
+        self._clear_selection()
+        self.hint = None
+        self.game.agree_draw()
+        self.coach.on_position_changed()
+        res = self.game.result()
+        if note:
+            self.chat('sys', note)
+        self._redraw()
+        self._announce_result(res)
+        self._update_status()
+
+    def _on_draw_offer(self):
+        """求和：双人对弈问对方是否同意；人机模式电脑按局势决定。"""
+        game = self.game
+        if game.result():
+            self.chat('sys', '棋局已经结束了。')
+            return
+        if self.effect is not None or self.ai_thinking or (self.coach_busy and not self.llm_waiting):
+            self.chat('sys', '等这步走完 / 电脑想完再提和吧。')
+            return
+        if self.mode_key == 'pvp':
+            side = game.turn
+            if messagebox.askyesno('求和', f'{side_name(side)}提议作和，对方同意吗？', parent=self.root):
+                self._finish_draw_agreement(f'{side_name(side)}提议作和，对方同意，和棋。')
+            else:
+                self.chat('sys', '对方不同意作和，继续下吧。')
+            return
+        # 人机：电脑按静态评估——自己明显占优就拒绝，否则同意
+        human_side = next(iter(self.human_sides))
+        ai_side = other(human_side)
+        sc = engine.evaluate(game.board)
+        ai_sc = sc if ai_side == RED else -sc
+        if ai_sc >= 120:
+            self.chat('coach', '电脑觉得自己局面还可以，拒绝了求和，继续下吧。')
+        else:
+            self._finish_draw_agreement('电脑同意作和。')
+
+    def _on_resign(self):
+        """认输：双人对弈由当前走棋方认输；人机模式由你认输（认输后仍可点“悔棋”取消）。"""
+        game = self.game
+        if game.result():
+            self.chat('sys', '棋局已经结束了。')
+            return
+        if self.mode_key == 'pvp':
+            side = game.turn
+            msg = f'轮到{side_name(side)}走棋，确定{side_name(side)}认输吗？'
+        else:
+            side = next(iter(self.human_sides))
+            msg = '确定认输吗？'
+        if not messagebox.askyesno('认输', msg + '\n（认输后还可以点“悔棋”取消）', parent=self.root):
+            return
+        self._cancel_animations()
+        self.ai_thinking = False
+        self.version += 1
+        self._clear_selection()
+        self.hint = None
+        self.game.resign(side)
+        self.coach.on_position_changed()
+        self._redraw()
+        self._announce_result(self.game.result())
+        self._update_status()
 
     def _on_mode_change(self, event=None):
         opt = self.mode_var.get()
